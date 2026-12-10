@@ -30,6 +30,8 @@ interface ActiveRoundProps {
   difficulty: DifficultyLevel;
   callsign: string;
   prompts: TriviaPrompt[];
+  recentPromptOrder?: string[];
+  onPromptAsked?: (promptId: string) => void;
   soundOn: boolean;
   isExternalPause?: boolean;
   onToggleSound: () => void;
@@ -46,6 +48,8 @@ export function ActiveRound({
   difficulty,
   callsign,
   prompts,
+  recentPromptOrder = [],
+  onPromptAsked,
   soundOn,
   isExternalPause = false,
   onToggleSound,
@@ -81,7 +85,10 @@ export function ActiveRound({
   const runReportedRef = useRef<boolean>(false);
   const latestResultsRef = useRef<RoundResult[]>([]);
   const latestRevealedRef = useRef<RoundResult | null>(null);
-  const askedIdsRef = useRef<Set<string>>(new Set(isEndless ? [prompts[0].id] : prompts.map((p) => p.id)));
+  const askedOrderRef = useRef<string[]>([
+    ...recentPromptOrder.filter((id) => id !== prompts[0].id),
+    prompts[0].id,
+  ]);
 
   latestInputRef.current = input;
   latestResultsRef.current = results;
@@ -339,15 +346,12 @@ export function ActiveRound({
     }
 
     if (isEndless) {
-      if (askedIdsRef.current.size >= PROMPT_BANK.length) {
-        askedIdsRef.current.clear();
-        for (const p of promptQueue) askedIdsRef.current.add(p.id);
-        if (askedIdsRef.current.size >= PROMPT_BANK.length) {
-          askedIdsRef.current.clear();
-        }
-      }
-      const nextPrompt = pickNextEndlessPrompt(PROMPT_BANK, difficulty, askedIdsRef.current);
-      askedIdsRef.current.add(nextPrompt.id);
+      const nextPrompt = pickNextEndlessPrompt(PROMPT_BANK, difficulty, askedOrderRef.current);
+      askedOrderRef.current = [
+        ...askedOrderRef.current.filter((id) => id !== nextPrompt.id),
+        nextPrompt.id,
+      ];
+      onPromptAsked?.(nextPrompt.id);
       setPromptQueue((q) => [...q, nextPrompt]);
       setResults(updated);
       setIndex((prev) => prev + 1);

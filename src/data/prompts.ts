@@ -1,6 +1,7 @@
 import type { TriviaPrompt } from '../types/game';
+import { EXTRA_PROMPTS } from './promptsExtra';
 
-export const PROMPT_BANK: TriviaPrompt[] = [
+const CORE_PROMPTS: TriviaPrompt[] = [
   /* =========================================================
      EASY LEVEL (11 prompts)
      ========================================================= */
@@ -1636,3 +1637,5 @@ export const PROMPT_BANK: TriviaPrompt[] = [
     ],
   },
 ];
+
+export const PROMPT_BANK: TriviaPrompt[] = [...CORE_PROMPTS, ...EXTRA_PROMPTS];

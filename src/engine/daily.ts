@@ -84,36 +84,76 @@ export function selectDailyPrompts(
   return pickDiversePrompts(pool, count);
 }
 
+export function appendRecentPromptHistory(
+  history: string[],
+  newlyAskedIds: string[],
+  maxSize = 240,
+): string[] {
+  const incomingSet = new Set(newlyAskedIds);
+  const retained = history.filter((id) => !incomingSet.has(id));
+  const combined = [...retained, ...newlyAskedIds];
+  return combined.length > maxSize ? combined.slice(-maxSize) : combined;
+}
+
+function shuffleInPlace<T>(items: T[]): T[] {
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+
 export function selectUnlimitedPrompts(
   bank: TriviaPrompt[],
   difficulty: DifficultyLevel = 'medium',
-  excludeIds: Set<string> = new Set(),
+  excludeIds: Set<string> | string[] = new Set(),
   count: number = PROMPTS_PER_MISSION,
 ): TriviaPrompt[] {
+  const historyOrder = Array.isArray(excludeIds) ? excludeIds : Array.from(excludeIds);
+  const excludeSet = new Set(historyOrder);
   const scoped = filterByDifficulty(bank, difficulty);
-  const fresh = scoped.filter((p) => !excludeIds.has(p.id));
-  const source = fresh.length >= count ? [...fresh] : [...scoped];
 
-  for (let i = source.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [source[i], source[j]] = [source[j], source[i]];
+  const unseen = shuffleInPlace(scoped.filter((p) => !excludeSet.has(p.id)));
+  const selected = pickDiversePrompts(unseen, count);
+
+  if (selected.length < count) {
+    const selectedIds = new Set(selected.map((p) => p.id));
+    const historyIndex = new Map<string, number>();
+    historyOrder.forEach((id, idx) => historyIndex.set(id, idx));
+
+    // Fill remaining slots with least-recently-seen prompts from the same difficulty
+    const seenLeastRecent = scoped
+      .filter((p) => !selectedIds.has(p.id))
+      .sort((a, b) => (historyIndex.get(a.id) ?? -1) - (historyIndex.get(b.id) ?? -1));
+
+    for (const candidate of seenLeastRecent) {
+      if (selected.length >= count) break;
+      selected.push(candidate);
+      selectedIds.add(candidate.id);
+    }
   }
 
-  return pickDiversePrompts(source, count);
+  return shuffleInPlace(selected);
 }
 
 export function pickNextEndlessPrompt(
   bank: TriviaPrompt[],
   difficulty: DifficultyLevel,
-  askedIds: Set<string>,
+  askedIds: Set<string> | string[],
 ): TriviaPrompt {
-  const scopedFresh = filterByDifficulty(bank, difficulty).filter((p) => !askedIds.has(p.id));
+  const historyOrder = Array.isArray(askedIds) ? askedIds : Array.from(askedIds);
+  const askedSet = new Set(historyOrder);
+  const scoped = filterByDifficulty(bank, difficulty);
+  const scopedFresh = scoped.filter((p) => !askedSet.has(p.id));
   if (scopedFresh.length > 0) {
     return scopedFresh[Math.floor(Math.random() * scopedFresh.length)];
   }
-  const anyFresh = bank.filter((p) => !askedIds.has(p.id));
-  if (anyFresh.length > 0) {
-    return anyFresh[Math.floor(Math.random() * anyFresh.length)];
-  }
-  return bank[Math.floor(Math.random() * bank.length)];
+
+  // Fallback to least-recently-asked within the same difficulty (or bank)
+  const historyIndex = new Map<string, number>();
+  historyOrder.forEach((id, idx) => historyIndex.set(id, idx));
+  const pool = scoped.length > 0 ? [...scoped] : [...bank];
+  pool.sort((a, b) => (historyIndex.get(a.id) ?? -1) - (historyIndex.get(b.id) ?? -1));
+  const oldestSlice = pool.slice(0, Math.min(3, pool.length));
+  return oldestSlice[Math.floor(Math.random() * oldestSlice.length)];
 }

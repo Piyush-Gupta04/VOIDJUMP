@@ -71,12 +71,12 @@ export function MultiplayerArena({
     room: InviteRoomPreview | null;
   }>({ loading: false, found: null, room: null });
   const [pendingInviteJoin, setPendingInviteJoin] = useState(false);
+  const [editingInviteName, setEditingInviteName] = useState(() => !callsign.trim());
   const inputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const trimmedName = callsign.trim();
   const hasName = trimmedName.length > 0;
-  const hadInitialNameRef = useRef<boolean>(hasName);
-  const autoJoinedInviteRef = useRef<boolean>(false);
+  const autoJoinedRoomRef = useRef<string | null>(null);
   const lastRoundKeyRef = useRef<string>('');
   const lastWholeSecondRef = useRef<number>(ROUND_DURATION_SECONDS);
   const lastRejectedIdRef = useRef<number>(0);
@@ -120,28 +120,40 @@ export function MultiplayerArena({
     };
   }, [initialRoomCode, room]);
 
-  // Auto-join invited room immediately if player already had a saved name on arrival,
+  // Auto-join invited room automatically whenever player already has a saved name,
   // or flush a queued join once WebSocket finishes connecting
   useEffect(() => {
-    if (!initialRoomCode || room || !client.connected) return;
+    if (!initialRoomCode || room || !client.connected || client.error) return;
+    if (invitePreview.found === false) return;
     if (pendingInviteJoin && trimmedName) {
       setPendingInviteJoin(false);
+      autoJoinedRoomRef.current = initialRoomCode;
       client.joinRoom(initialRoomCode, trimmedName, true);
       return;
     }
-    if (hadInitialNameRef.current && !autoJoinedInviteRef.current && trimmedName) {
-      autoJoinedInviteRef.current = true;
+    if (!editingInviteName && trimmedName && autoJoinedRoomRef.current !== initialRoomCode) {
+      autoJoinedRoomRef.current = initialRoomCode;
       client.joinRoom(initialRoomCode, trimmedName, true);
     }
-  }, [initialRoomCode, room, client.connected, pendingInviteJoin, trimmedName, client]);
+  }, [
+    initialRoomCode,
+    room,
+    client.connected,
+    client.error,
+    invitePreview.found,
+    pendingInviteJoin,
+    editingInviteName,
+    trimmedName,
+    client,
+  ]);
 
-  // Auto-focus name input when opening an invite link without a saved name
+  // Auto-focus name input only when the player has not entered a name yet
   useEffect(() => {
-    if (initialRoomCode && !room && !hasName) {
+    if (initialRoomCode && !room && (editingInviteName || !hasName)) {
       const t = window.setTimeout(() => nameInputRef.current?.focus(), 40);
       return () => window.clearTimeout(t);
     }
-  }, [initialRoomCode, room, hasName]);
+  }, [initialRoomCode, room, editingInviteName, hasName]);
 
   useEffect(() => {
     if (!room) return;
@@ -324,6 +336,70 @@ export function MultiplayerArena({
                   </button>
                 </div>
               </>
+            ) : hasName && !editingInviteName && !client.error ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div>
+                  <h1 className="font-display" style={{ margin: 0, fontSize: 28, color: 'var(--primary)' }}>
+                    {preview ? `BOARDING "${preview.name.toUpperCase()}"` : `JOINING ROOM ${initialRoomCode}`}
+                  </h1>
+                  <p style={{ margin: '6px 0 0', color: 'var(--on-surface-variant)', fontSize: 13 }}>
+                    Entering as <strong style={{ color: 'var(--on-surface)' }}>{trimmedName}</strong>
+                    {preview ? ` (Host: ${preview.hostName})` : ''}...
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className="vj-primary-btn"
+                  style={{ justifyContent: 'center' }}
+                  disabled={!client.connected}
+                  onClick={() => {
+                    autoJoinedRoomRef.current = initialRoomCode;
+                    client.joinRoom(initialRoomCode, trimmedName, true);
+                  }}
+                >
+                  <span className="material-symbols-outlined" aria-hidden="true">rocket_launch</span>
+                  <span>
+                    {client.connected ? `ENTER ROOM ${initialRoomCode}` : `CONNECTING TO ${initialRoomCode}...`}
+                  </span>
+                </button>
+
+                <div style={{ display: 'flex', justifyContent: 'center', gap: 18, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => setEditingInviteName(true)}
+                    className="font-label"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--primary)',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    Switch name ({trimmedName})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingInviteJoin(false);
+                      onClearInviteCode?.();
+                    }}
+                    className="font-label"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--outline)',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    Browse other rooms
+                  </button>
+                </div>
+              </div>
             ) : (
               <>
                 <div>
@@ -332,8 +408,8 @@ export function MultiplayerArena({
                   </h1>
                   <p style={{ margin: '6px 0 0', color: 'var(--on-surface-variant)', fontSize: 13 }}>
                     {preview
-                      ? `Hosted by ${preview.hostName}. Enter your name below to board their ship.`
-                      : 'Enter your name below to join this room directly.'}
+                      ? `Hosted by ${preview.hostName}. Enter your name once — we'll remember it next time.`
+                      : "Enter your name once to join this room directly — we'll remember it next time."}
                   </p>
                 </div>
 
@@ -345,10 +421,12 @@ export function MultiplayerArena({
                       nameInputRef.current?.focus();
                       return;
                     }
+                    setEditingInviteName(false);
                     if (!client.connected) {
                       setPendingInviteJoin(true);
                       return;
                     }
+                    autoJoinedRoomRef.current = initialRoomCode;
                     client.joinRoom(initialRoomCode, trimmedName, true);
                   }}
                   style={{ display: 'flex', flexDirection: 'column', gap: 12 }}

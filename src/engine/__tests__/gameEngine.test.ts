@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DISCOVERY_TIMELINE } from '../../data/discoveries';
 import { PROMPT_BANK } from '../../data/prompts';
 import {
+  appendRecentPromptHistory,
   pickNextEndlessPrompt,
   selectDailyPrompts,
   selectUnlimitedPrompts,
@@ -16,15 +17,15 @@ import {
 import type { DifficultyLevel } from '../../types/game';
 
 describe('PARSEC prompt bank integrity', () => {
-  it('has unique prompt IDs and at least 10 prompts per difficulty level', () => {
-    expect(PROMPT_BANK.length).toBeGreaterThanOrEqual(40);
+  it('has unique prompt IDs and at least 30 prompts per difficulty level', () => {
+    expect(PROMPT_BANK.length).toBeGreaterThanOrEqual(120);
     const ids = new Set(PROMPT_BANK.map((p) => p.id));
     expect(ids.size).toBe(PROMPT_BANK.length);
 
     const levels: DifficultyLevel[] = ['easy', 'medium', 'hard', 'abyss'];
     for (const lvl of levels) {
       const count = PROMPT_BANK.filter((p) => p.difficulty === lvl).length;
-      expect(count, `difficulty ${lvl} count`).toBeGreaterThanOrEqual(10);
+      expect(count, `difficulty ${lvl} count`).toBeGreaterThanOrEqual(30);
     }
   });
 
@@ -104,10 +105,30 @@ describe('daily & unlimited difficulty selection + cosmic zones', () => {
     expect(easyRun.every((p) => p.difficulty === 'easy')).toBe(true);
   });
 
-  it('selects unlimited prompts strictly from the chosen difficulty', () => {
-    const picked = selectUnlimitedPrompts(PROMPT_BANK, 'hard');
-    expect(picked).toHaveLength(PROMPTS_PER_MISSION);
-    expect(picked.every((p) => p.difficulty === 'hard')).toBe(true);
+  it('selects unlimited prompts strictly from the chosen difficulty without repeating across rematches', () => {
+    let history: string[] = [];
+    const seenAcrossMatches = new Set<string>();
+
+    // 4 full 7-question matches = 28 questions out of 30+ in the difficulty: zero repeats
+    for (let m = 0; m < 4; m += 1) {
+      const picked = selectUnlimitedPrompts(PROMPT_BANK, 'hard', history);
+      expect(picked).toHaveLength(PROMPTS_PER_MISSION);
+      expect(picked.every((p) => p.difficulty === 'hard')).toBe(true);
+      for (const p of picked) {
+        expect(seenAcrossMatches.has(p.id), `duplicate prompt across match ${m + 1}: ${p.id}`).toBe(false);
+        seenAcrossMatches.add(p.id);
+      }
+      history = appendRecentPromptHistory(
+        history,
+        picked.map((p) => p.id),
+      );
+    }
+
+    // 5th match still uses remaining unseen prompts first before touching oldest seen
+    const match5 = selectUnlimitedPrompts(PROMPT_BANK, 'hard', history);
+    expect(match5).toHaveLength(PROMPTS_PER_MISSION);
+    const newInMatch5 = match5.filter((p) => !seenAcrossMatches.has(p.id));
+    expect(newInMatch5.length).toBeGreaterThanOrEqual(2);
   });
 
   it('maps light-years to cosmic zones up to 7,000 ly', () => {

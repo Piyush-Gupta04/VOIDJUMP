@@ -6,6 +6,8 @@ const STATS_KEY = 'parsec.stats.v1';
 const DAILY_PREFIX = 'parsec.daily.';
 const SOUND_KEY = 'parsec.sound.v1';
 const NICKNAME_KEY = 'parsec.nickname.v1';
+const NICKNAME_COOKIE = 'parsec_player_name';
+const RECENT_PROMPTS_KEY = 'parsec.recentPrompts.v1';
 const PLAYER_ID_KEY = 'parsec.playerId.v1';
 
 export function loadOrCreatePlayerId(): string {
@@ -17,6 +19,27 @@ export function loadOrCreatePlayerId(): string {
     return created;
   } catch {
     return `u_${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+export function loadRecentPromptOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_PROMPTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentPromptOrder(ids: string[]): void {
+  try {
+    localStorage.setItem(RECENT_PROMPTS_KEY, JSON.stringify(ids.slice(-200)));
+  } catch {
+    // Ignore storage quota errors
   }
 }
 
@@ -124,19 +147,53 @@ export function saveSoundEnabled(enabled: boolean): void {
   }
 }
 
+function readCookie(name: string): string {
+  if (typeof document === 'undefined' || !document.cookie) return '';
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      try {
+        return decodeURIComponent(trimmed.slice(prefix.length));
+      } catch {
+        return '';
+      }
+    }
+  }
+  return '';
+}
+
 export function loadNickname(): string {
   try {
-    return localStorage.getItem(NICKNAME_KEY) || '';
+    const fromStorage = localStorage.getItem(NICKNAME_KEY) || '';
+    if (fromStorage.trim()) return fromStorage.trim();
   } catch {
-    return '';
+    // Ignore storage access errors
   }
+  return readCookie(NICKNAME_COOKIE).trim();
 }
 
 export function saveNickname(name: string): void {
+  const clean = name.trim().slice(0, 20);
   try {
-    localStorage.setItem(NICKNAME_KEY, name.trim().slice(0, 20));
+    if (clean) {
+      localStorage.setItem(NICKNAME_KEY, clean);
+    } else {
+      localStorage.removeItem(NICKNAME_KEY);
+    }
   } catch {
     // Ignore
+  }
+  try {
+    if (typeof document !== 'undefined') {
+      if (clean) {
+        document.cookie = `${NICKNAME_COOKIE}=${encodeURIComponent(clean)}; path=/; max-age=31536000; SameSite=Lax`;
+      } else {
+        document.cookie = `${NICKNAME_COOKIE}=; path=/; max-age=0; SameSite=Lax`;
+      }
+    }
+  } catch {
+    // Ignore cookie errors
   }
 }
 

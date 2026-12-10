@@ -5,7 +5,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { ActivityLogger, type SoloRunEndReason } from './activityLogger.ts';
 import { PROMPT_BANK } from '../src/data/prompts.ts';
-import { selectUnlimitedPrompts } from '../src/engine/daily.ts';
+import { appendRecentPromptHistory, selectUnlimitedPrompts } from '../src/engine/daily.ts';
 import {
   evaluateAnswer,
   findSpellingSuggestion,
@@ -51,7 +51,7 @@ interface InternalRoom {
   roundEndsAt: number | null;
   roundTimer: ReturnType<typeof setTimeout> | null;
   revealOutcomes: RoomPlayerRoundOutcome[];
-  recentPromptIds: Set<string>;
+  recentPromptOrder: string[];
 }
 
 const rooms = new Map<string, InternalRoom>();
@@ -249,11 +249,11 @@ function startRound(room: InternalRoom, roundIndex: number): void {
 }
 
 function startMissionInRoom(room: InternalRoom, wss: WebSocketServer): void {
-  const prompts = selectUnlimitedPrompts(PROMPT_BANK, room.difficulty, room.recentPromptIds);
-  for (const p of prompts) room.recentPromptIds.add(p.id);
-  if (room.recentPromptIds.size > 20) {
-    room.recentPromptIds.clear();
-  }
+  const prompts = selectUnlimitedPrompts(PROMPT_BANK, room.difficulty, room.recentPromptOrder);
+  room.recentPromptOrder = appendRecentPromptHistory(
+    room.recentPromptOrder,
+    prompts.map((p) => p.id),
+  );
 
   room.prompts = prompts;
   for (const player of room.players) {
@@ -781,7 +781,7 @@ wss.on('connection', (socket) => {
           roundEndsAt: null,
           roundTimer: null,
           revealOutcomes: [],
-          recentPromptIds: new Set(),
+          recentPromptOrder: [],
         };
 
         rooms.set(code, room);

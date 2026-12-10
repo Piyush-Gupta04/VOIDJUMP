@@ -1,16 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { PROMPT_BANK } from './data/prompts';
 import { reportPlayerSeen, reportRunStarted, reportTimePing } from './engine/activityReporter';
-import { getLocalDateKey, selectDailyPrompts, selectUnlimitedPrompts } from './engine/daily';
+import {
+  appendRecentPromptHistory,
+  getLocalDateKey,
+  selectDailyPrompts,
+  selectUnlimitedPrompts,
+} from './engine/daily';
 import { soundEngine } from './engine/sound';
 import { useMultiplayerClient } from './engine/multiplayerClient';
 import {
   loadDailyRecord,
   loadNickname,
+  loadRecentPromptOrder,
   loadSoundEnabled,
   loadStats,
   recordCompletedMission,
   saveNickname,
+  saveRecentPromptOrder,
   saveSoundEnabled,
 } from './engine/storage';
 import type {
@@ -57,7 +64,7 @@ export function App() {
   const [soundOn, setSoundOn] = useState<boolean>(() => loadSoundEnabled());
   const [showHelp, setShowHelp] = useState(false);
   const [showStats, setShowStats] = useState(false);
-  const [recentUnlimitedIds, setRecentUnlimitedIds] = useState<Set<string>>(() => new Set());
+  const [recentPromptOrder, setRecentPromptOrder] = useState<string[]>(() => loadRecentPromptOrder());
   const [missionInstanceKey, setMissionInstanceKey] = useState(0);
   const [activeRunMeta, setActiveRunMeta] = useState<{ runId: string; startedAt: string } | null>(null);
 
@@ -71,6 +78,28 @@ export function App() {
   useEffect(() => {
     soundEngine.setEnabled(soundOn);
   }, [soundOn]);
+
+  // Sync player name across multiple open browser tabs automatically
+  useEffect(() => {
+    const syncFromBrowser = () => {
+      const stored = loadNickname().trim();
+      const cleaned = stored.toUpperCase() === 'NOVA-09' ? '' : stored;
+      if (cleaned) {
+        setCallsign((prev) => (prev.trim() === cleaned ? prev : cleaned));
+      }
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'parsec.nickname.v1') {
+        syncFromBrowser();
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('focus', syncFromBrowser);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', syncFromBrowser);
+    };
+  }, []);
 
   useEffect(() => {
     saveNickname(callsign);
@@ -173,19 +202,23 @@ export function App() {
     setView('playing');
   };
 
+  const recordPromptIds = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setRecentPromptOrder((prev) => {
+      const updated = appendRecentPromptHistory(prev, ids);
+      saveRecentPromptOrder(updated);
+      return updated;
+    });
+  }, []);
+
   const launchUnlimited = (difficulty: DifficultyLevel) => {
     const trimmedName = callsign.trim();
     if (!trimmedName) return;
     committedNameRef.current = trimmedName;
     setSelectedDifficulty(difficulty);
-    const prompts = selectUnlimitedPrompts(PROMPT_BANK, difficulty, recentUnlimitedIds);
-    const nextRecent = new Set(recentUnlimitedIds);
-    for (const p of prompts) nextRecent.add(p.id);
-    if (nextRecent.size > 20) {
-      nextRecent.clear();
-      for (const p of prompts) nextRecent.add(p.id);
-    }
-    setRecentUnlimitedIds(nextRecent);
+    const prompts = selectUnlimitedPrompts(PROMPT_BANK, difficulty, recentPromptOrder);
+    // For Endless Solo only prompts[0] starts immediately; remaining prompts are picked one-by-one as you advance
+    recordPromptIds([prompts[0].id]);
 
     const runId = `solo-${difficulty}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const startedAt = new Date().toISOString();
@@ -274,6 +307,8 @@ export function App() {
           difficulty={activeDifficulty}
           callsign={callsign}
           prompts={activePrompts}
+          recentPromptOrder={recentPromptOrder}
+          onPromptAsked={(promptId) => recordPromptIds([promptId])}
           soundOn={soundOn}
           isExternalPause={showHelp || showStats}
           onToggleSound={toggleSound}
