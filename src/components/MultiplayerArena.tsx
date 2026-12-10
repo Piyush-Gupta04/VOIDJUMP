@@ -126,12 +126,12 @@ export function MultiplayerArena({
     if (!initialRoomCode || room || !client.connected) return;
     if (pendingInviteJoin && trimmedName) {
       setPendingInviteJoin(false);
-      client.joinRoom(initialRoomCode, trimmedName);
+      client.joinRoom(initialRoomCode, trimmedName, true);
       return;
     }
     if (hadInitialNameRef.current && !autoJoinedInviteRef.current && trimmedName) {
       autoJoinedInviteRef.current = true;
-      client.joinRoom(initialRoomCode, trimmedName);
+      client.joinRoom(initialRoomCode, trimmedName, true);
     }
   }, [initialRoomCode, room, client.connected, pendingInviteJoin, trimmedName, client]);
 
@@ -349,7 +349,7 @@ export function MultiplayerArena({
                       setPendingInviteJoin(true);
                       return;
                     }
-                    client.joinRoom(initialRoomCode, trimmedName);
+                    client.joinRoom(initialRoomCode, trimmedName, true);
                   }}
                   style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
                 >
@@ -827,7 +827,15 @@ export function MultiplayerArena({
               {`${window.location.origin}${window.location.pathname}?room=${room.code}`}
             </div>
           </div>
-          <button type="button" className="vj-primary-btn" style={{ padding: '9px 14px', fontSize: 12 }} onClick={() => handleCopyInviteLink(room.code)}>
+          <button
+            type="button"
+            className="vj-primary-btn"
+            style={{ padding: '9px 14px', fontSize: 12 }}
+            onClick={() => {
+              client.notifyInviteCopied();
+              void handleCopyInviteLink(room.code);
+            }}
+          >
             <span>{copiedLink ? 'LINK COPIED!' : 'COPY INVITE LINK'}</span>
           </button>
         </div>

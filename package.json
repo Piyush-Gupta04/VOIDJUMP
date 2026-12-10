@@ -9,12 +9,11 @@
     "dev:server": "tsx watch server/index.ts",
     "build": "tsc -b && vite build",
     "start": "tsx server/index.ts",
-    "sync:live": "tsx scripts/sync-activity.ts",
-    "sync:once": "tsx scripts/sync-activity.ts --once",
     "preview": "vite preview",
     "test": "vitest run"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

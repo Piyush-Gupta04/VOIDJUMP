@@ -11,7 +11,12 @@ import {
   type SpellingSuggestion,
   TIER_META,
 } from '../engine/matcher';
-import { reportRunFinished, type ClientRunEndReason } from '../engine/activityReporter';
+import {
+  reportAnswerRejected,
+  reportRunFinished,
+  reportScoreUpdated,
+  type ClientRunEndReason,
+} from '../engine/activityReporter';
 import { soundEngine } from '../engine/sound';
 import type { DifficultyLevel, GameMode, RoundResult, TriviaPrompt } from '../types/game';
 import { PauseMenuModal } from './Modals';
@@ -153,6 +158,14 @@ export function ActiveRound({
       if (allowRetryOnMiss && !timedOut && trimmed && !evaluation.matched) {
         soundEngine.playTierReveal('misfire');
         const suggestion = findSpellingSuggestion(currentPrompt, trimmed);
+        reportAnswerRejected({
+          runId,
+          playerName: callsign,
+          mode,
+          promptId: currentPrompt.id,
+          rejectedInput: trimmed,
+          suggestion: suggestion?.suggestion ?? null,
+        });
         setSpellingSuggestion(suggestion);
         setRejectionMessage(`“${trimmed}” WASN'T RECOGNIZED — KEEP TRYING!`);
         setRejectedAttempts((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
@@ -170,6 +183,26 @@ export function ActiveRound({
         ROUND_DURATION_SECONDS,
         Math.max(0, (Date.now() - startTimeRef.current) / 1000),
       );
+
+      const priorPoints = latestResultsRef.current.reduce((sum, r) => sum + r.points, 0);
+      const priorLy = latestResultsRef.current.reduce((sum, r) => sum + r.lightYears, 0);
+
+      reportScoreUpdated({
+        runId,
+        playerName: callsign,
+        mode,
+        roundNumber: latestResultsRef.current.length + 1,
+        promptId: currentPrompt.id,
+        category: currentPrompt.category,
+        question: currentPrompt.question,
+        userInput: trimmed,
+        matchedCanonical: evaluation.matched?.canonical ?? null,
+        tier: evaluation.tier,
+        pointsDelta: evaluation.points,
+        lightYearsDelta: evaluation.lightYears,
+        totalPoints: priorPoints + evaluation.points,
+        totalLightYears: priorLy + evaluation.lightYears,
+      });
 
       const roundResult: RoundResult = {
         promptId: currentPrompt.id,
@@ -189,7 +222,7 @@ export function ActiveRound({
 
       setRevealed(roundResult);
     },
-    [currentPrompt],
+    [currentPrompt, runId, callsign, mode],
   );
 
   useEffect(() => {

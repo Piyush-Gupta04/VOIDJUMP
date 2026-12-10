@@ -19,6 +19,7 @@ import type {
   RoomPlayerRoundOutcome,
   RoomSnapshot,
   RoomVisibility,
+  RoundResult,
   TriviaPrompt,
 } from '../src/types/game.ts';
 
@@ -211,6 +212,7 @@ function revealCurrentRound(room: InternalRoom): void {
 
   activityLogger.recordMatchRound({
     roomInstanceId: room.instanceId,
+    roomCode: room.code,
     roundNumber: room.roundIndex + 1,
     promptId: prompt.id,
     category: prompt.category,
@@ -259,18 +261,26 @@ function startMissionInRoom(room: InternalRoom, wss: WebSocketServer): void {
     player.totalLightYears = 0;
   }
 
+  const host = room.players.find((p) => p.id === room.hostId);
   activityLogger.recordMatchStarted({
     roomInstanceId: room.instanceId,
     roomCode: room.code,
     difficulty: room.difficulty,
+    hostId: room.hostId,
+    hostName: host?.name ?? 'Host',
     playerNames: room.players.map((p) => p.name),
+    totalRounds: room.prompts.length,
   });
 
   startRound(room, 0);
   broadcastPublicRooms(wss);
 }
 
-function removePlayerFromCurrentRoom(socket: WebSocket, wss: WebSocketServer): void {
+function removePlayerFromCurrentRoom(
+  socket: WebSocket,
+  wss: WebSocketServer,
+  reason: 'leave_room' | 'disconnect' | 'switched_room' = 'leave_room',
+): void {
   const membership = socketToRoom.get(socket);
   if (!membership) return;
   socketToRoom.delete(socket);
@@ -287,9 +297,11 @@ function removePlayerFromCurrentRoom(socket: WebSocket, wss: WebSocketServer): v
       roomInstanceId: room.instanceId,
       roomCode: room.code,
       playerId: leavingPlayer.id,
+      playerName: leavingPlayer.name,
       finalPoints: leavingPlayer.totalPoints,
       finalLightYears: leavingPlayer.totalLightYears,
       roomClosed,
+      reason,
     });
   }
 
@@ -353,15 +365,18 @@ const httpServer = createServer((req, res) => {
       if (tooLarge) return;
       try {
         const payload = JSON.parse(body || '{}') as Record<string, unknown>;
+        const playerId = typeof payload.playerId === 'string' ? payload.playerId.trim().slice(0, 64) : null;
         const playerName = typeof payload.playerName === 'string' ? payload.playerName.trim() : '';
         if (playerName) {
           if (payload.type === 'player_seen') {
-            activityLogger.recordPlayerSeen(playerName);
+            activityLogger.recordPlayerSeen(playerName, playerId);
           } else if (payload.type === 'time_ping') {
             activityLogger.recordTimePing({
+              playerId,
               playerName,
               deltaSeconds: typeof payload.deltaSeconds === 'number' ? payload.deltaSeconds : 0,
               view: typeof payload.view === 'string' ? payload.view : undefined,
+              forcePersist: payload.forcePersist === true,
             });
           } else if (
             payload.type === 'run_started' &&
@@ -371,10 +386,54 @@ const httpServer = createServer((req, res) => {
           ) {
             activityLogger.recordRunStarted({
               runId: payload.runId,
+              playerId,
               playerName,
               mode: payload.mode,
               difficulty: payload.difficulty,
               startedAt: typeof payload.startedAt === 'string' ? payload.startedAt : undefined,
+            });
+          } else if (
+            payload.type === 'score_updated' &&
+            typeof payload.runId === 'string' &&
+            (payload.mode === 'daily' || payload.mode === 'unlimited')
+          ) {
+            activityLogger.recordSoloScoreUpdated({
+              runId: payload.runId,
+              playerId,
+              playerName,
+              mode: payload.mode,
+              roundNumber: typeof payload.roundNumber === 'number' ? payload.roundNumber : 1,
+              promptId: typeof payload.promptId === 'string' ? payload.promptId.slice(0, 80) : '',
+              category: typeof payload.category === 'string' ? payload.category.slice(0, 60) : '',
+              question: typeof payload.question === 'string' ? payload.question.slice(0, 300) : '',
+              userInput: typeof payload.userInput === 'string' ? payload.userInput.slice(0, 120) : '',
+              matchedCanonical:
+                typeof payload.matchedCanonical === 'string' ? payload.matchedCanonical.slice(0, 120) : null,
+              tier: typeof payload.tier === 'string' ? payload.tier.slice(0, 30) : 'misfire',
+              pointsDelta: typeof payload.pointsDelta === 'number' && Number.isFinite(payload.pointsDelta) ? payload.pointsDelta : 0,
+              lightYearsDelta:
+                typeof payload.lightYearsDelta === 'number' && Number.isFinite(payload.lightYearsDelta)
+                  ? payload.lightYearsDelta
+                  : 0,
+              totalPoints: typeof payload.totalPoints === 'number' && Number.isFinite(payload.totalPoints) ? payload.totalPoints : 0,
+              totalLightYears:
+                typeof payload.totalLightYears === 'number' && Number.isFinite(payload.totalLightYears)
+                  ? payload.totalLightYears
+                  : 0,
+            });
+          } else if (
+            payload.type === 'answer_rejected' &&
+            (payload.mode === 'daily' || payload.mode === 'unlimited')
+          ) {
+            activityLogger.recordAnswerRejected({
+              playerId,
+              playerName,
+              roomId: null,
+              mode: payload.mode,
+              runId: typeof payload.runId === 'string' ? payload.runId.slice(0, 80) : undefined,
+              promptId: typeof payload.promptId === 'string' ? payload.promptId.slice(0, 80) : '',
+              rejectedInput: typeof payload.rejectedInput === 'string' ? payload.rejectedInput.slice(0, 120) : '',
+              suggestion: typeof payload.suggestion === 'string' ? payload.suggestion.slice(0, 120) : null,
             });
           } else if (
             payload.type === 'run_finished' &&
@@ -397,7 +456,9 @@ const httpServer = createServer((req, res) => {
                   .slice(0, 500)
                   .map((item) => ({
                     promptId: typeof item.promptId === 'string' ? item.promptId.slice(0, 80) : '',
-                    category: typeof item.category === 'string' ? item.category.slice(0, 60) : '',
+                    category: (
+                      typeof item.category === 'string' ? item.category.slice(0, 60) : 'General Knowledge'
+                    ) as RoundResult['category'],
                     question: typeof item.question === 'string' ? item.question.slice(0, 300) : '',
                     userInput: typeof item.userInput === 'string' ? item.userInput.slice(0, 120) : '',
                     matchedCanonical:
@@ -425,6 +486,7 @@ const httpServer = createServer((req, res) => {
 
             activityLogger.recordRunFinished({
               runId: payload.runId,
+              playerId,
               playerName,
               mode: payload.mode,
               difficulty: payload.difficulty,
@@ -495,11 +557,66 @@ const httpServer = createServer((req, res) => {
       res.end(JSON.stringify({ error: auth.error }));
       return;
     }
-    res.writeHead(200, {
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-store',
-    });
-    res.end(JSON.stringify(activityLogger.getSnapshot()));
+    void activityLogger
+      .getAdminSummary()
+      .then((summary) => {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify(summary));
+      })
+      .catch((err) => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Failed to load summary' }));
+      });
+    return;
+  }
+
+  if (urlPath === '/api/admin/logs' && req.method === 'GET') {
+    const auth = checkAdminAuth(req);
+    if (!auth.ok) {
+      res.writeHead(auth.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: auth.error }));
+      return;
+    }
+
+    const queryStr = (req.url || '').split('?')[1] || '';
+    const params = new URLSearchParams(queryStr);
+    const player = params.get('player') || undefined;
+    const room = params.get('room') || undefined;
+    const eventType = params.get('event_type') || params.get('eventType') || undefined;
+    const from = params.get('from') || params.get('startDate') || undefined;
+    const to = params.get('to') || params.get('endDate') || undefined;
+    const rawLimit = Number(params.get('limit'));
+    const rawOffset = Number(params.get('offset'));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.round(rawLimit)) : 100;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.round(rawOffset) : 0;
+
+    void activityLogger
+      .listLogs({ player, room, eventType, from, to, limit, offset })
+      .then((result) => {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
+        res.end(
+          JSON.stringify({
+            ...result,
+            filters: {
+              player: player ?? null,
+              room: room ?? null,
+              eventType: eventType ?? null,
+              from: from ?? null,
+              to: to ?? null,
+            },
+          }),
+        );
+      })
+      .catch((err) => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Failed to list logs' }));
+      });
     return;
   }
 
@@ -515,7 +632,14 @@ const httpServer = createServer((req, res) => {
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     });
-    res.write(`event: snapshot\ndata: ${JSON.stringify(activityLogger.getSnapshot())}\n\n`);
+    void activityLogger
+      .getAdminSummary()
+      .then((summary) => {
+        res.write(`event: snapshot\ndata: ${JSON.stringify(summary)}\n\n`);
+      })
+      .catch(() => {
+        res.write(`event: snapshot\ndata: ${JSON.stringify(activityLogger.getSnapshot())}\n\n`);
+      });
 
     const unsubscribe = activityLogger.subscribe((snapshot) => {
       res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
@@ -619,7 +743,7 @@ wss.on('connection', (socket) => {
       }
 
       case 'create_room': {
-        removePlayerFromCurrentRoom(socket, wss);
+        removePlayerFromCurrentRoom(socket, wss, 'switched_room');
         const playerName = sanitizeName(msg.playerName, 'Explorer 1');
         const visibility: RoomVisibility = isValidVisibility(msg.visibility)
           ? msg.visibility
@@ -698,7 +822,7 @@ wss.on('connection', (socket) => {
           return;
         }
 
-        removePlayerFromCurrentRoom(socket, wss);
+        removePlayerFromCurrentRoom(socket, wss, 'switched_room');
         const playerId = generatePlayerId();
         const playerName = sanitizeName(msg.playerName, `Explorer ${room.players.length + 1}`);
 
@@ -717,14 +841,32 @@ wss.on('connection', (socket) => {
           roomCode: room.code,
           playerId,
           playerName,
+          viaInvite: msg.viaInvite === true,
         });
         broadcastRoom(room);
         broadcastPublicRooms(wss);
         break;
       }
 
+      case 'invite_created': {
+        const membership = socketToRoom.get(socket);
+        if (!membership) return;
+        const room = rooms.get(membership.roomCode);
+        const player = room?.players.find((p) => p.id === membership.playerId);
+        if (!room || !player) return;
+        activityLogger.recordInviteShared({
+          roomInstanceId: room.instanceId,
+          roomCode: room.code,
+          roomName: room.name,
+          visibility: room.visibility,
+          playerId: player.id,
+          playerName: player.name,
+        });
+        break;
+      }
+
       case 'leave_room': {
-        removePlayerFromCurrentRoom(socket, wss);
+        removePlayerFromCurrentRoom(socket, wss, 'leave_room');
         sendJson(socket, { type: 'left_room' });
         break;
       }
@@ -735,9 +877,16 @@ wss.on('connection', (socket) => {
         const room = rooms.get(membership.roomCode);
         if (!room || room.hostId !== membership.playerId) return;
         if (room.phase !== 'waiting' && room.phase !== 'finished') return;
+        const host = room.players.find((p) => p.id === membership.playerId);
         if (isValidDifficulty(msg.difficulty)) {
           room.difficulty = msg.difficulty;
-          activityLogger.recordRoomDifficultyChanged(room.instanceId, room.difficulty);
+          activityLogger.recordRoomDifficultyChanged({
+            roomInstanceId: room.instanceId,
+            roomCode: room.code,
+            playerId: membership.playerId,
+            playerName: host?.name ?? 'Host',
+            difficulty: room.difficulty,
+          });
           broadcastRoom(room);
           broadcastPublicRooms(wss);
         }
@@ -772,6 +921,15 @@ wss.on('connection', (socket) => {
           const check = evaluateAnswer(prompt, trimmed);
           if (!check.matched) {
             const suggestion = findSpellingSuggestion(prompt, trimmed);
+            activityLogger.recordAnswerRejected({
+              playerId: player.id,
+              playerName: player.name,
+              roomId: room.code,
+              mode: 'multiplayer',
+              promptId: prompt.id,
+              rejectedInput: trimmed,
+              suggestion: suggestion?.suggestion ?? null,
+            });
             sendJson(socket, {
               type: 'answer_rejected',
               rejected: trimmed,
@@ -828,7 +986,7 @@ wss.on('connection', (socket) => {
   });
 
   socket.on('close', () => {
-    removePlayerFromCurrentRoom(socket, wss);
+    removePlayerFromCurrentRoom(socket, wss, 'disconnect');
   });
 });
 
@@ -837,8 +995,9 @@ httpServer.listen(PORT, () => {
 });
 
 const handleShutdown = () => {
-  activityLogger.closeActiveRoomsOnShutdown();
-  process.exit(0);
+  void activityLogger.closeActiveRoomsOnShutdown().finally(() => {
+    process.exit(0);
+  });
 };
 process.on('SIGINT', handleShutdown);
 process.on('SIGTERM', handleShutdown);

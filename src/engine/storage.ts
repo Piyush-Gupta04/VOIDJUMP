@@ -6,6 +6,19 @@ const STATS_KEY = 'parsec.stats.v1';
 const DAILY_PREFIX = 'parsec.daily.';
 const SOUND_KEY = 'parsec.sound.v1';
 const NICKNAME_KEY = 'parsec.nickname.v1';
+const PLAYER_ID_KEY = 'parsec.playerId.v1';
+
+export function loadOrCreatePlayerId(): string {
+  try {
+    const existing = localStorage.getItem(PLAYER_ID_KEY);
+    if (existing && existing.trim()) return existing.trim();
+    const created = `u_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(PLAYER_ID_KEY, created);
+    return created;
+  } catch {
+    return `u_${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
 
 export const DEFAULT_STATS: PlayerStats = {
   dailyPlayed: 0,
