@@ -12,12 +12,20 @@ import type { useMultiplayerClient } from '../engine/multiplayerClient';
 import { PauseMenuModal } from './Modals';
 import { SpaceFlightOverlay, useAnimatedFlightTelemetry } from './SpaceFlightOverlay';
 
+const CHAT_COMPOSER_EMOJIS = [
+  '🚀', '🔥', '😂', '😮', '❤️', '👏', '👍', '🤯',
+  '👽', '🛸', '🌌', '⭐', '💀', '😭', '😎', '💯',
+] as const;
+
+const CHAT_QUICK_REACTS = ['👍', '❤️', '😂', '🔥', '😮', '🚀', '👏', '🤯'] as const;
+
 interface RoomChatBoxProps {
   messages: RoomChatMessage[];
   yourPlayerId: string | null;
   title: string;
   placeholder: string;
-  onSend: (text: string) => void;
+  onSend: (text: string, replyToId?: string) => void;
+  onReact: (messageId: string, emoji: string) => void;
 }
 
 function formatChatTime(iso: string): string {
@@ -32,9 +40,16 @@ function RoomChatBox({
   title,
   placeholder,
   onSend,
+  onReact,
 }: RoomChatBoxProps) {
   const [draft, setDraft] = useState('');
+  const [replyingTo, setReplyingTo] = useState<RoomChatMessage | null>(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [reactPickerMsgId, setReactPickerMsgId] = useState<string | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
     if (listRef.current) {
@@ -42,12 +57,38 @@ function RoomChatBox({
     }
   }, [messages.length]);
 
+  const scrollToMessage = (messageId: string) => {
+    const target = msgRefs.current[messageId];
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    setHighlightedMsgId(messageId);
+    window.setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
+    }, 1400);
+  };
+
+  const handleInsertEmoji = (emoji: string) => {
+    setDraft((prev) => {
+      if (prev.length + emoji.length > 240) return prev;
+      return `${prev}${emoji}`;
+    });
+    inputRef.current?.focus();
+  };
+
+  const handleStartReply = (msg: RoomChatMessage) => {
+    setReplyingTo(msg);
+    setReactPickerMsgId(null);
+    inputRef.current?.focus();
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = draft.trim();
     if (!cleaned) return;
-    onSend(cleaned);
+    onSend(cleaned, replyingTo?.id);
     setDraft('');
+    setReplyingTo(null);
+    setShowEmojiPicker(false);
   };
 
   return (
@@ -74,7 +115,7 @@ function RoomChatBox({
       <div
         ref={listRef}
         style={{
-          height: 170,
+          height: 220,
           overflowY: 'auto',
           padding: '10px 12px',
           borderRadius: 2,
@@ -82,7 +123,7 @@ function RoomChatBox({
           border: '1px solid var(--outline-variant)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 8,
+          gap: 10,
         }}
       >
         {messages.length === 0 ? (
@@ -92,17 +133,38 @@ function RoomChatBox({
         ) : (
           messages.map((msg) => {
             const isMe = msg.playerId === yourPlayerId;
+            const reactionEntries = Object.entries(msg.reactions ?? {}).filter(
+              ([, users]) => Array.isArray(users) && users.length > 0,
+            );
+            const isReactOpen = reactPickerMsgId === msg.id;
+            const isHighlighted = highlightedMsgId === msg.id;
             return (
               <div
                 key={msg.id}
+                ref={(el) => {
+                  msgRefs.current[msg.id] = el;
+                }}
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: isMe ? 'flex-end' : 'flex-start',
-                  gap: 2,
+                  gap: 4,
+                  padding: isHighlighted ? '4px 6px' : undefined,
+                  borderRadius: 2,
+                  background: isHighlighted ? 'rgba(255, 185, 95, 0.12)' : undefined,
+                  transition: 'background 180ms ease-out',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 10,
+                    flexWrap: 'wrap',
+                    justifyContent: isMe ? 'flex-end' : 'flex-start',
+                  }}
+                >
                   <span
                     className="font-label"
                     style={{
@@ -117,10 +179,53 @@ function RoomChatBox({
                   <span className="tabular-nums" style={{ color: 'var(--outline)' }}>
                     {formatChatTime(msg.timestamp)}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => handleStartReply(msg)}
+                    title={`Reply to ${msg.playerName}`}
+                    aria-label={`Reply to ${msg.playerName}`}
+                    className="font-label"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 2,
+                      padding: '1px 5px',
+                      fontSize: 9,
+                      borderRadius: 2,
+                      border: '1px solid var(--outline-variant)',
+                      background: 'var(--surface-container-low)',
+                      color: 'var(--on-surface-variant)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span className="material-symbols-outlined" style={{ fontSize: 11 }} aria-hidden="true">reply</span>
+                    <span>REPLY</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReactPickerMsgId((prev) => (prev === msg.id ? null : msg.id))}
+                    title="Add emoji reaction"
+                    aria-label="Add emoji reaction"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 2,
+                      padding: '1px 5px',
+                      fontSize: 10,
+                      borderRadius: 2,
+                      border: `1px solid ${isReactOpen ? 'var(--secondary)' : 'var(--outline-variant)'}`,
+                      background: isReactOpen ? 'rgba(255, 185, 95, 0.14)' : 'var(--surface-container-low)',
+                      color: isReactOpen ? 'var(--secondary)' : 'var(--on-surface-variant)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span className="material-symbols-outlined" style={{ fontSize: 12 }} aria-hidden="true">add_reaction</span>
+                  </button>
                 </div>
+
                 <div
                   style={{
-                    maxWidth: '85%',
+                    maxWidth: '88%',
                     padding: '6px 10px',
                     borderRadius: 2,
                     fontSize: 13,
@@ -129,24 +234,238 @@ function RoomChatBox({
                     background: isMe ? 'rgba(138, 235, 255, 0.14)' : 'var(--surface-container)',
                     border: `1px solid ${isMe ? 'var(--primary)' : 'var(--outline-variant)'}`,
                     color: 'var(--on-surface)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
                   }}
                 >
-                  {msg.text}
+                  {msg.replyTo && (
+                    <button
+                      type="button"
+                      onClick={() => scrollToMessage(msg.replyTo!.id)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '4px 8px',
+                        borderRadius: 2,
+                        border: 'none',
+                        borderLeft: '2px solid var(--secondary)',
+                        background: 'rgba(8, 13, 29, 0.55)',
+                        color: 'var(--on-surface-variant)',
+                        fontSize: 11,
+                        lineHeight: 1.3,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 1,
+                      }}
+                    >
+                      <span className="font-label" style={{ fontSize: 9, color: 'var(--secondary)' }}>
+                        ↩ {msg.replyTo.playerName}
+                      </span>
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                        }}
+                      >
+                        {msg.replyTo.text}
+                      </span>
+                    </button>
+                  )}
+                  <span>{msg.text}</span>
                 </div>
+
+                {isReactOpen && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 4,
+                      padding: '4px 6px',
+                      borderRadius: 2,
+                      background: 'var(--surface-container-high)',
+                      border: '1px solid var(--secondary)',
+                    }}
+                  >
+                    {CHAT_QUICK_REACTS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          onReact(msg.id, emoji);
+                          setReactPickerMsgId(null);
+                        }}
+                        style={{
+                          background: 'transparent',
+                          border: '1px solid transparent',
+                          borderRadius: 2,
+                          padding: '2px 5px',
+                          fontSize: 14,
+                          lineHeight: 1,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {reactionEntries.length > 0 && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 4,
+                      justifyContent: isMe ? 'flex-end' : 'flex-start',
+                    }}
+                  >
+                    {reactionEntries.map(([emoji, users]) => {
+                      const reactedByMe = Boolean(yourPlayerId && users.some((u) => u.playerId === yourPlayerId));
+                      const reactorNames = users.map((u) => u.playerName).join(', ');
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={() => onReact(msg.id, emoji)}
+                          title={`${emoji} ${reactorNames}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            padding: '2px 6px',
+                            borderRadius: 2,
+                            fontSize: 11,
+                            cursor: 'pointer',
+                            background: reactedByMe ? 'rgba(138, 235, 255, 0.18)' : 'var(--surface-container)',
+                            border: `1px solid ${reactedByMe ? 'var(--primary)' : 'var(--outline-variant)'}`,
+                            color: reactedByMe ? 'var(--primary)' : 'var(--on-surface-variant)',
+                          }}
+                        >
+                          <span>{emoji}</span>
+                          <span className="font-label tabular-nums" style={{ fontSize: 10 }}>
+                            {users.length}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })
         )}
       </div>
 
-      <form onSubmit={handleSubmit} style={{ display: 'flex', gap: 8 }}>
+      {replyingTo && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '6px 10px',
+            borderRadius: 2,
+            background: 'var(--surface-container)',
+            border: '1px solid var(--secondary)',
+            borderLeft: '3px solid var(--secondary)',
+          }}
+        >
+          <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+            <span className="font-label" style={{ fontSize: 9, color: 'var(--secondary)' }}>
+              REPLYING TO {replyingTo.playerName}
+            </span>
+            <span
+              style={{
+                fontSize: 12,
+                color: 'var(--on-surface-variant)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {replyingTo.text}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReplyingTo(null)}
+            aria-label="Cancel reply"
+            style={{
+              background: 'transparent',
+              border: '1px solid var(--outline-variant)',
+              borderRadius: 2,
+              color: 'var(--on-surface-variant)',
+              cursor: 'pointer',
+              padding: '2px 6px',
+              fontSize: 12,
+              flexShrink: 0,
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {showEmojiPicker && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: 6,
+            padding: '8px 10px',
+            borderRadius: 2,
+            background: 'var(--surface-container)',
+            border: '1px solid var(--outline-variant)',
+          }}
+        >
+          {CHAT_COMPOSER_EMOJIS.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              onClick={() => handleInsertEmoji(emoji)}
+              style={{
+                padding: '4px 6px',
+                borderRadius: 2,
+                background: 'var(--surface-lowest)',
+                border: '1px solid var(--outline-variant)',
+                fontSize: 15,
+                lineHeight: 1,
+                cursor: 'pointer',
+              }}
+            >
+              {emoji}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+        <button
+          type="button"
+          onClick={() => setShowEmojiPicker((prev) => !prev)}
+          aria-label="Toggle emoji picker"
+          title="Insert emoji"
+          className="vj-secondary-btn"
+          style={{
+            padding: '8px 10px',
+            borderColor: showEmojiPicker ? 'var(--secondary)' : undefined,
+            color: showEmojiPicker ? 'var(--secondary)' : undefined,
+          }}
+        >
+          <span className="material-symbols-outlined" style={{ fontSize: 18 }} aria-hidden="true">mood</span>
+        </button>
         <input
+          ref={inputRef}
           type="text"
           className="vj-input"
           value={draft}
           maxLength={240}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={placeholder}
+          placeholder={replyingTo ? `Reply to ${replyingTo.playerName}...` : placeholder}
           aria-label={title}
         />
         <button
@@ -187,6 +506,7 @@ interface MultiplayerArenaProps {
   defaultDifficulty: DifficultyLevel;
   soundOn: boolean;
   onToggleSound: () => void;
+  onOpenSettings?: () => void;
   onOpenDiscoveryLog: () => void;
   onExitToLobby: () => void;
 }
@@ -202,6 +522,7 @@ export function MultiplayerArena({
   defaultDifficulty,
   soundOn,
   onToggleSound,
+  onOpenSettings,
   onOpenDiscoveryLog,
   onExitToLobby,
 }: MultiplayerArenaProps) {
@@ -1159,6 +1480,7 @@ export function MultiplayerArena({
             title="CREW COMMS • PRE-GAME CHAT"
             placeholder="Chat with your crew before launch..."
             onSend={client.sendChat}
+            onReact={client.reactChat}
           />
         </div>
       </div>
@@ -1614,6 +1936,14 @@ export function MultiplayerArena({
               onOpenDiscoveryLog();
             }}
             onToggleSound={onToggleSound}
+            onOpenSettings={
+              onOpenSettings
+                ? () => {
+                    setPauseOpen(false);
+                    onOpenSettings();
+                  }
+                : undefined
+            }
             onBackToMainMenu={() => {
               setPauseOpen(false);
               onExitToLobby();
@@ -1862,6 +2192,7 @@ export function MultiplayerArena({
         title="CREW COMMS • DISCUSS QUESTIONS & ANSWERS"
         placeholder="Discuss the questions, answers, or ask for a rematch..."
         onSend={client.sendChat}
+        onReact={client.reactChat}
       />
 
       {/* Detailed Side-by-Side Crew Round Report */}

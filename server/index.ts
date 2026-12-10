@@ -646,6 +646,9 @@ wss.on('connection', (socket) => {
         const cleanedText = rawText.replace(/\s+/g, ' ').trim().slice(0, 240);
         if (!cleanedText) return;
 
+        const replyToId = typeof msg.replyToId === 'string' ? msg.replyToId.trim() : '';
+        const replyTarget = replyToId ? room.chatMessages.find((m) => m.id === replyToId) : undefined;
+
         const chatMsg: RoomChatMessage = {
           id: `c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           playerId: player.id,
@@ -654,9 +657,53 @@ wss.on('connection', (socket) => {
           text: cleanedText,
           timestamp: new Date().toISOString(),
           phase: room.phase,
+          replyTo: replyTarget
+            ? {
+                id: replyTarget.id,
+                playerName: replyTarget.playerName,
+                text: replyTarget.text.slice(0, 90),
+              }
+            : null,
+          reactions: {},
         };
 
         room.chatMessages = [...room.chatMessages, chatMsg].slice(-100);
+        broadcastRoom(room);
+        break;
+      }
+
+      case 'react_chat': {
+        const membership = socketToRoom.get(socket);
+        if (!membership) return;
+        const room = rooms.get(membership.roomCode);
+        if (!room || (room.phase !== 'waiting' && room.phase !== 'finished')) return;
+
+        const player = room.players.find((p) => p.id === membership.playerId);
+        if (!player) return;
+
+        const messageId = typeof msg.messageId === 'string' ? msg.messageId.trim() : '';
+        const emoji = typeof msg.emoji === 'string' ? msg.emoji.trim().slice(0, 16) : '';
+        if (!messageId || !emoji) return;
+
+        const targetMsg = room.chatMessages.find((m) => m.id === messageId);
+        if (!targetMsg) return;
+
+        const nextReactions = { ...(targetMsg.reactions || {}) };
+        const existingList = Array.isArray(nextReactions[emoji]) ? [...nextReactions[emoji]] : [];
+        const hasReacted = existingList.some((u) => u.playerId === player.id);
+
+        if (hasReacted) {
+          const filtered = existingList.filter((u) => u.playerId !== player.id);
+          if (filtered.length === 0) {
+            delete nextReactions[emoji];
+          } else {
+            nextReactions[emoji] = filtered;
+          }
+        } else {
+          nextReactions[emoji] = [...existingList, { playerId: player.id, playerName: player.name }];
+        }
+
+        targetMsg.reactions = nextReactions;
         broadcastRoom(room);
         break;
       }

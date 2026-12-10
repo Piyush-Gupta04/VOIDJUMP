@@ -6,15 +6,18 @@ import {
   selectDailyPrompts,
   selectUnlimitedPrompts,
 } from './engine/daily';
+import { applyFontPreference } from './engine/fonts';
 import { soundEngine } from './engine/sound';
 import { useMultiplayerClient } from './engine/multiplayerClient';
 import {
   loadDailyRecord,
+  loadFontPreference,
   loadNickname,
   loadRecentPromptOrder,
   loadSoundEnabled,
   loadStats,
   recordCompletedMission,
+  saveFontPreference,
   saveNickname,
   saveRecentPromptOrder,
   saveSoundEnabled,
@@ -32,7 +35,7 @@ import { MissionLobby } from './components/MissionLobby';
 import { ActiveRound } from './components/ActiveRound';
 import { MissionSummary } from './components/MissionSummary';
 import { MultiplayerArena } from './components/MultiplayerArena';
-import { HowToPlayModal, StatsModal } from './components/Modals';
+import { HowToPlayModal, SettingsModal, StatsModal } from './components/Modals';
 
 type ScreenView = 'lobby' | 'playing' | 'summary' | 'multiplayer';
 
@@ -61,8 +64,10 @@ export function App() {
   );
   const [stats, setStats] = useState<PlayerStats>(() => loadStats());
   const [soundOn, setSoundOn] = useState<boolean>(() => loadSoundEnabled());
+  const [fontId, setFontId] = useState<string>(() => loadFontPreference());
   const [showHelp, setShowHelp] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [recentPromptOrder, setRecentPromptOrder] = useState<string[]>(() => loadRecentPromptOrder());
   const [missionInstanceKey, setMissionInstanceKey] = useState(0);
 
@@ -71,6 +76,11 @@ export function App() {
   useEffect(() => {
     soundEngine.setEnabled(soundOn);
   }, [soundOn]);
+
+  useEffect(() => {
+    applyFontPreference(fontId);
+    saveFontPreference(fontId);
+  }, [fontId]);
 
   // Sync player name across multiple open browser tabs automatically
   useEffect(() => {
@@ -223,10 +233,11 @@ export function App() {
           recentPromptOrder={recentPromptOrder}
           onPromptAsked={(promptId) => recordPromptIds([promptId])}
           soundOn={soundOn}
-          isExternalPause={showHelp || showStats}
+          isExternalPause={showHelp || showStats || showSettings}
           onToggleSound={toggleSound}
           onOpenMenu={handleBrandClick}
           onOpenDiscoveryLog={() => setShowStats(true)}
+          onOpenSettings={() => setShowSettings(true)}
           onRelaunch={() => launchUnlimited(activeDifficulty)}
           onComplete={handleMissionComplete}
         />
@@ -241,6 +252,7 @@ export function App() {
           soundOn={soundOn}
           onToggleSound={toggleSound}
           onOpenDiscoveryLog={() => setShowStats(true)}
+          onOpenSettings={() => setShowSettings(true)}
           onExitToLobby={handleBrandClick}
         />
       ) : (
@@ -312,6 +324,15 @@ export function App() {
                 <button
                   type="button"
                   className="vj-icon-btn"
+                  onClick={() => setShowSettings(true)}
+                  aria-label="Settings and Fonts"
+                  title="Settings & Fonts"
+                >
+                  <span className="material-symbols-outlined" style={{ fontSize: 18 }} aria-hidden="true">settings</span>
+                </button>
+                <button
+                  type="button"
+                  className="vj-icon-btn"
                   onClick={() => setShowHelp(true)}
                   aria-label="Flight Manual"
                   title="Flight Manual"
@@ -373,6 +394,15 @@ export function App() {
 
       {showHelp && <HowToPlayModal onClose={() => setShowHelp(false)} />}
       {showStats && <StatsModal stats={stats} onClose={() => setShowStats(false)} />}
+      {showSettings && (
+        <SettingsModal
+          selectedFontId={fontId}
+          onSelectFont={setFontId}
+          soundOn={soundOn}
+          onToggleSound={toggleSound}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
     </div>
   );
 }

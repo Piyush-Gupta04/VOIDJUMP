@@ -152,6 +152,17 @@ export interface PublicRoomListing {
   phase: RoomPhase;
 }
 
+export interface RoomChatReplyRef {
+  id: string;
+  playerName: string;
+  text: string;
+}
+
+export interface RoomChatReactionUser {
+  playerId: string;
+  playerName: string;
+}
+
 export interface RoomChatMessage {
   id: string;
   playerId: string;
@@ -160,6 +171,8 @@ export interface RoomChatMessage {
   text: string;
   timestamp: string;
   phase: 'waiting' | 'finished';
+  replyTo?: RoomChatReplyRef | null;
+  reactions?: Record<string, RoomChatReactionUser[]>;
 }
 
 export interface RoomSnapshot {

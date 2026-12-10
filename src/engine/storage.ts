@@ -5,6 +5,7 @@ import { getLocalDateKey, getMissionNumber } from './daily';
 const STATS_KEY = 'parsec.stats.v1';
 const DAILY_PREFIX = 'parsec.daily.';
 const SOUND_KEY = 'parsec.sound.v1';
+const FONT_KEY = 'parsec.font.v1';
 const NICKNAME_KEY = 'parsec.nickname.v1';
 const NICKNAME_COOKIE = 'parsec_player_name';
 const RECENT_PROMPTS_KEY = 'parsec.recentPrompts.v1';
@@ -129,6 +130,22 @@ export function loadSoundEnabled(): boolean {
 export function saveSoundEnabled(enabled: boolean): void {
   try {
     localStorage.setItem(SOUND_KEY, String(enabled));
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadFontPreference(): string {
+  try {
+    return localStorage.getItem(FONT_KEY) || 'default-pixel';
+  } catch {
+    return 'default-pixel';
+  }
+}
+
+export function saveFontPreference(fontId: string): void {
+  try {
+    localStorage.setItem(FONT_KEY, fontId);
   } catch {
     // Ignore
   }

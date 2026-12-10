@@ -181,8 +181,15 @@ export function useMultiplayerClient() {
   }, [send]);
 
   const sendChat = useCallback(
-    (text: string) => {
-      send({ type: 'send_chat', text });
+    (text: string, replyToId?: string) => {
+      send({ type: 'send_chat', text, replyToId });
+    },
+    [send],
+  );
+
+  const reactChat = useCallback(
+    (messageId: string, emoji: string) => {
+      send({ type: 'react_chat', messageId, emoji });
     },
     [send],
   );
@@ -203,6 +210,7 @@ export function useMultiplayerClient() {
     nextRound,
     requestRematch,
     sendChat,
+    reactChat,
     refreshRooms,
   };
 }

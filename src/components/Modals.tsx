@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { DISCOVERY_TIMELINE, type DiscoveryCategory } from '../data/discoveries';
 import type { PlayerStats } from '../types/game';
+import { FONT_OPTIONS } from '../engine/fonts';
 import { TIER_META } from '../engine/matcher';
 
 interface ModalProps {
@@ -266,6 +267,7 @@ interface PauseMenuModalProps {
   onEndAndReport?: () => void;
   onRestart?: () => void;
   onOpenDiscoveryLog: () => void;
+  onOpenSettings?: () => void;
   onToggleSound: () => void;
   onBackToMainMenu: () => void;
 }
@@ -279,6 +281,7 @@ export function PauseMenuModal({
   onEndAndReport,
   onRestart,
   onOpenDiscoveryLog,
+  onOpenSettings,
   onToggleSound,
   onBackToMainMenu,
 }: PauseMenuModalProps) {
@@ -329,6 +332,13 @@ export function PauseMenuModal({
             <span>DISCOVERY LOG</span>
           </button>
 
+          {onOpenSettings && (
+            <button type="button" className="vj-secondary-btn" style={{ width: '100%' }} onClick={onOpenSettings}>
+              <span className="material-symbols-outlined" aria-hidden="true">settings</span>
+              <span>SETTINGS &amp; FONTS</span>
+            </button>
+          )}
+
           <button type="button" className="vj-secondary-btn" style={{ width: '100%' }} onClick={onToggleSound}>
             <span className="material-symbols-outlined" aria-hidden="true">
               {soundOn ? 'volume_up' : 'volume_off'}
@@ -345,6 +355,172 @@ export function PauseMenuModal({
             <span className="material-symbols-outlined" aria-hidden="true">home</span>
             <span>BACK TO MAIN MENU</span>
           </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface SettingsModalProps {
+  selectedFontId: string;
+  onSelectFont: (fontId: string) => void;
+  soundOn: boolean;
+  onToggleSound: () => void;
+  onClose: () => void;
+}
+
+export function SettingsModal({
+  selectedFontId,
+  onSelectFont,
+  soundOn,
+  onToggleSound,
+  onClose,
+}: SettingsModalProps) {
+  return (
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Game Settings">
+      <div
+        className="vj-panel modal-panel"
+        style={{ maxWidth: 660 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+          <div>
+            <h2 className="font-display" style={{ margin: 0, fontSize: 26, color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="material-symbols-outlined" aria-hidden="true">settings</span>
+              SETTINGS
+            </h2>
+            <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--on-surface-variant)' }}>
+              Customize audio and choose from {FONT_OPTIONS.length} fonts for gameplay, menus, and crew chat.
+            </p>
+          </div>
+          <button type="button" className="vj-icon-btn" onClick={onClose} aria-label="Close Settings">
+            <span className="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+
+        {/* Audio Toggle Row */}
+        <div
+          className="vj-panel-low"
+          style={{
+            padding: '12px 14px',
+            marginBottom: 18,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <div>
+            <div className="font-label" style={{ fontSize: 12, color: 'var(--on-surface)' }}>
+              SOUND EFFECTS
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--on-surface-variant)', marginTop: 2 }}>
+              Thruster chimes, timer ticks, and reveal audio
+            </div>
+          </div>
+          <button
+            type="button"
+            className={soundOn ? 'vj-primary-btn' : 'vj-secondary-btn'}
+            style={{ padding: '7px 14px', fontSize: 12 }}
+            onClick={onToggleSound}
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: 16 }} aria-hidden="true">
+              {soundOn ? 'volume_up' : 'volume_off'}
+            </span>
+            <span>{soundOn ? 'ON' : 'OFF'}</span>
+          </button>
+        </div>
+
+        {/* Font Picker */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 }}>
+          <span className="font-label" style={{ fontSize: 11, color: 'var(--primary)' }}>
+            INTERFACE FONT ({FONT_OPTIONS.length} STYLES)
+          </span>
+          {selectedFontId !== FONT_OPTIONS[0].id && (
+            <button
+              type="button"
+              onClick={() => onSelectFont(FONT_OPTIONS[0].id)}
+              className="font-label"
+              style={{
+                background: 'none',
+                border: 'none',
+                color: 'var(--secondary)',
+                fontSize: 10,
+                cursor: 'pointer',
+                textDecoration: 'underline',
+              }}
+            >
+              RESET DEFAULT
+            </button>
+          )}
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+            gap: 10,
+            maxHeight: '52vh',
+            overflowY: 'auto',
+            paddingRight: 4,
+          }}
+        >
+          {FONT_OPTIONS.map((font) => {
+            const active = selectedFontId === font.id;
+            return (
+              <button
+                key={font.id}
+                type="button"
+                onClick={() => onSelectFont(font.id)}
+                className={active ? 'vj-panel-high' : 'vj-panel-low'}
+                style={{
+                  padding: '12px 14px',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  borderColor: active ? 'var(--primary)' : 'var(--outline-variant)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span
+                    style={{
+                      fontFamily: font.display,
+                      fontSize: font.id === 'press-start' ? 12 : 17,
+                      fontWeight: 700,
+                      color: active ? 'var(--primary)' : 'var(--on-surface)',
+                    }}
+                  >
+                    {font.name}
+                  </span>
+                  <span
+                    className="font-label"
+                    style={{
+                      fontSize: 9,
+                      padding: '2px 6px',
+                      borderRadius: 2,
+                      background: active ? 'rgba(138, 235, 255, 0.16)' : 'var(--surface-lowest)',
+                      border: `1px solid ${active ? 'var(--primary)' : 'var(--outline-variant)'}`,
+                      color: active ? 'var(--primary)' : 'var(--outline)',
+                    }}
+                  >
+                    {active ? 'ACTIVE ✓' : font.category.toUpperCase()}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontFamily: font.body,
+                    fontSize: font.id === 'press-start' ? 10 : font.id === 'vt323' ? 16 : 12,
+                    color: 'var(--on-surface-variant)',
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {font.sample} — VOIDJUMP 1,000 LY
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>

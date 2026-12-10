@@ -27,6 +27,7 @@ interface ActiveRoundProps {
   soundOn: boolean;
   isExternalPause?: boolean;
   onToggleSound: () => void;
+  onOpenSettings?: () => void;
   onOpenMenu: () => void;
   onOpenDiscoveryLog: () => void;
   onRelaunch: () => void;
@@ -43,6 +44,7 @@ export function ActiveRound({
   soundOn,
   isExternalPause = false,
   onToggleSound,
+  onOpenSettings,
   onOpenMenu,
   onOpenDiscoveryLog,
   onRelaunch,
@@ -795,6 +797,14 @@ export function ActiveRound({
             onOpenDiscoveryLog();
           }}
           onToggleSound={onToggleSound}
+          onOpenSettings={
+            onOpenSettings
+              ? () => {
+                  setPauseOpen(false);
+                  onOpenSettings();
+                }
+              : undefined
+          }
           onBackToMainMenu={() => {
             setPauseOpen(false);
             onOpenMenu();
