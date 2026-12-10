@@ -11,12 +11,6 @@ import {
   type SpellingSuggestion,
   TIER_META,
 } from '../engine/matcher';
-import {
-  reportAnswerRejected,
-  reportRunFinished,
-  reportScoreUpdated,
-  type ClientRunEndReason,
-} from '../engine/activityReporter';
 import { soundEngine } from '../engine/sound';
 import type { DifficultyLevel, GameMode, RoundResult, TriviaPrompt } from '../types/game';
 import { PauseMenuModal } from './Modals';
@@ -24,8 +18,6 @@ import { SpaceFlightOverlay, useAnimatedFlightTelemetry } from './SpaceFlightOve
 import { Spaceship2D } from './Spaceship2D';
 
 interface ActiveRoundProps {
-  runId: string;
-  runStartedAt: string;
   mode: GameMode;
   difficulty: DifficultyLevel;
   callsign: string;
@@ -42,8 +34,6 @@ interface ActiveRoundProps {
 }
 
 export function ActiveRound({
-  runId,
-  runStartedAt,
   mode,
   difficulty,
   callsign,
@@ -81,52 +71,12 @@ export function ActiveRound({
   const lastWholeSecondRef = useRef<number>(ROUND_DURATION_SECONDS);
   const lockedRef = useRef<boolean>(false);
   const latestInputRef = useRef<string>('');
-  const runStartMsRef = useRef<number>(Date.parse(runStartedAt) || Date.now());
-  const runReportedRef = useRef<boolean>(false);
-  const latestResultsRef = useRef<RoundResult[]>([]);
-  const latestRevealedRef = useRef<RoundResult | null>(null);
   const askedOrderRef = useRef<string[]>([
     ...recentPromptOrder.filter((id) => id !== prompts[0].id),
     prompts[0].id,
   ]);
 
   latestInputRef.current = input;
-  latestResultsRef.current = results;
-  latestRevealedRef.current = revealed;
-
-  const emitRunFinished = useCallback(
-    (endReason: ClientRunEndReason, finalResults: RoundResult[], useBeacon = false) => {
-      if (runReportedRef.current) return;
-      runReportedRef.current = true;
-      const durationSeconds = Math.max(0, Math.round((Date.now() - runStartMsRef.current) / 1000));
-      reportRunFinished(
-        {
-          runId,
-          playerName: callsign,
-          mode,
-          difficulty,
-          startedAt: runStartedAt,
-          durationSeconds,
-          endReason,
-          results: finalResults,
-        },
-        useBeacon,
-      );
-    },
-    [runId, callsign, mode, difficulty, runStartedAt],
-  );
-
-  useEffect(() => {
-    const handleUnload = () => {
-      if (runReportedRef.current) return;
-      const combined = latestRevealedRef.current
-        ? [...latestResultsRef.current, latestRevealedRef.current]
-        : latestResultsRef.current;
-      emitRunFinished('page_closed', combined, true);
-    };
-    window.addEventListener('pagehide', handleUnload);
-    return () => window.removeEventListener('pagehide', handleUnload);
-  }, [emitRunFinished]);
 
   const currentPrompt = promptQueue[index];
   const targetPoints = results.reduce((acc, r) => acc + r.points, 0) + (revealed?.points ?? 0);
@@ -165,14 +115,6 @@ export function ActiveRound({
       if (allowRetryOnMiss && !timedOut && trimmed && !evaluation.matched) {
         soundEngine.playTierReveal('misfire');
         const suggestion = findSpellingSuggestion(currentPrompt, trimmed);
-        reportAnswerRejected({
-          runId,
-          playerName: callsign,
-          mode,
-          promptId: currentPrompt.id,
-          rejectedInput: trimmed,
-          suggestion: suggestion?.suggestion ?? null,
-        });
         setSpellingSuggestion(suggestion);
         setRejectionMessage(`“${trimmed}” WASN'T RECOGNIZED — KEEP TRYING!`);
         setRejectedAttempts((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
@@ -190,26 +132,6 @@ export function ActiveRound({
         ROUND_DURATION_SECONDS,
         Math.max(0, (Date.now() - startTimeRef.current) / 1000),
       );
-
-      const priorPoints = latestResultsRef.current.reduce((sum, r) => sum + r.points, 0);
-      const priorLy = latestResultsRef.current.reduce((sum, r) => sum + r.lightYears, 0);
-
-      reportScoreUpdated({
-        runId,
-        playerName: callsign,
-        mode,
-        roundNumber: latestResultsRef.current.length + 1,
-        promptId: currentPrompt.id,
-        category: currentPrompt.category,
-        question: currentPrompt.question,
-        userInput: trimmed,
-        matchedCanonical: evaluation.matched?.canonical ?? null,
-        tier: evaluation.tier,
-        pointsDelta: evaluation.points,
-        lightYearsDelta: evaluation.lightYears,
-        totalPoints: priorPoints + evaluation.points,
-        totalLightYears: priorLy + evaluation.lightYears,
-      });
 
       const roundResult: RoundResult = {
         promptId: currentPrompt.id,
@@ -229,7 +151,7 @@ export function ActiveRound({
 
       setRevealed(roundResult);
     },
-    [currentPrompt, runId, callsign, mode],
+    [currentPrompt],
   );
 
   useEffect(() => {
@@ -300,13 +222,10 @@ export function ActiveRound({
 
   const handleEndAndReport = () => {
     if (revealed) {
-      const finalResults = [...results, revealed];
-      emitRunFinished(revealed.tier === 'misfire' ? 'ship_destroyed' : 'quit_to_menu', finalResults);
-      onComplete(finalResults);
+      onComplete([...results, revealed]);
       return;
     }
     if (results.length > 0) {
-      emitRunFinished('quit_to_menu', results);
       onComplete(results);
       return;
     }
@@ -314,7 +233,7 @@ export function ActiveRound({
       ROUND_DURATION_SECONDS,
       Math.max(0, (Date.now() - startTimeRef.current) / 1000),
     );
-    const finalResults: RoundResult[] = [
+    onComplete([
       {
         promptId: currentPrompt.id,
         category: currentPrompt.category,
@@ -329,9 +248,7 @@ export function ActiveRound({
         fuzzyMatched: false,
         showcaseAnswers: pickShowcaseAnswers(currentPrompt),
       },
-    ];
-    emitRunFinished('quit_to_menu', finalResults);
-    onComplete(finalResults);
+    ]);
   };
 
   const handleAdvance = () => {
@@ -340,7 +257,6 @@ export function ActiveRound({
 
     // Endless Solo: if ship destroyed, go straight to full Mission Report
     if (isEndless && revealed.tier === 'misfire') {
-      emitRunFinished('ship_destroyed', updated);
       onComplete(updated);
       return;
     }
@@ -359,7 +275,6 @@ export function ActiveRound({
     }
 
     if (index + 1 >= promptQueue.length) {
-      emitRunFinished('completed', updated);
       onComplete(updated);
     } else {
       setResults(updated);
@@ -817,11 +732,7 @@ export function ActiveRound({
               {mode !== 'daily' && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const combined = revealed ? [...results, revealed] : results;
-                    emitRunFinished('restarted', combined);
-                    onRelaunch();
-                  }}
+                  onClick={onRelaunch}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -853,11 +764,7 @@ export function ActiveRound({
               {isEndless && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const finalResults = [...results, revealed];
-                    emitRunFinished('quit_to_menu', finalResults);
-                    onComplete(finalResults);
-                  }}
+                  onClick={() => onComplete([...results, revealed])}
                   className="vj-secondary-btn"
                 >
                   QUIT &amp; REPORT
@@ -881,8 +788,6 @@ export function ActiveRound({
           }}
           onRestart={() => {
             setPauseOpen(false);
-            const combined = revealed ? [...results, revealed] : results;
-            emitRunFinished('restarted', combined);
             onRelaunch();
           }}
           onOpenDiscoveryLog={() => {
@@ -892,8 +797,6 @@ export function ActiveRound({
           onToggleSound={onToggleSound}
           onBackToMainMenu={() => {
             setPauseOpen(false);
-            const combined = revealed ? [...results, revealed] : results;
-            emitRunFinished('quit_to_menu', combined);
             onOpenMenu();
           }}
         />

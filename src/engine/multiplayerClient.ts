@@ -143,15 +143,11 @@ export function useMultiplayerClient() {
   );
 
   const joinRoom = useCallback(
-    (code: string, playerName: string, viaInvite = false) => {
-      send({ type: 'join_room', code, playerName, viaInvite });
+    (code: string, playerName: string) => {
+      send({ type: 'join_room', code, playerName });
     },
     [send],
   );
-
-  const notifyInviteCopied = useCallback(() => {
-    send({ type: 'invite_created' });
-  }, [send]);
 
   const leaveRoom = useCallback(() => {
     send({ type: 'leave_room' });
@@ -189,7 +185,6 @@ export function useMultiplayerClient() {
     clearError,
     createRoom,
     joinRoom,
-    notifyInviteCopied,
     leaveRoom,
     setDifficulty,
     startMission,

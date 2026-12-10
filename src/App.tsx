@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { PROMPT_BANK } from './data/prompts';
-import { reportPlayerSeen, reportRunStarted, reportTimePing } from './engine/activityReporter';
 import {
   appendRecentPromptHistory,
   getLocalDateKey,
@@ -66,14 +65,8 @@ export function App() {
   const [showStats, setShowStats] = useState(false);
   const [recentPromptOrder, setRecentPromptOrder] = useState<string[]>(() => loadRecentPromptOrder());
   const [missionInstanceKey, setMissionInstanceKey] = useState(0);
-  const [activeRunMeta, setActiveRunMeta] = useState<{ runId: string; startedAt: string } | null>(null);
 
   const mpClient = useMultiplayerClient();
-  const committedNameRef = useRef<string>(callsign.trim());
-  const viewRef = useRef<ScreenView>(view);
-  const lastReportedNameRef = useRef<string>('');
-  const activeTimeAnchorRef = useRef<number>(Date.now());
-  viewRef.current = view;
 
   useEffect(() => {
     soundEngine.setEnabled(soundOn);
@@ -103,61 +96,7 @@ export function App() {
 
   useEffect(() => {
     saveNickname(callsign);
-    const trimmed = callsign.trim();
-    if (!trimmed) {
-      committedNameRef.current = '';
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      if (!committedNameRef.current) {
-        activeTimeAnchorRef.current = Date.now();
-      }
-      committedNameRef.current = trimmed;
-      if (lastReportedNameRef.current !== trimmed) {
-        lastReportedNameRef.current = trimmed;
-        reportPlayerSeen(trimmed);
-      }
-    }, 800);
-    return () => window.clearTimeout(timer);
   }, [callsign]);
-
-  useEffect(() => {
-    const flushTimePing = (useBeacon: boolean) => {
-      const now = Date.now();
-      const deltaSeconds = Math.round((now - activeTimeAnchorRef.current) / 1000);
-      activeTimeAnchorRef.current = now;
-      const name = committedNameRef.current;
-      if (name && deltaSeconds > 0) {
-        reportTimePing(name, deltaSeconds, viewRef.current, useBeacon);
-      }
-    };
-
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        flushTimePing(false);
-      }
-    }, 10000);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        flushTimePing(true);
-      } else {
-        activeTimeAnchorRef.current = Date.now();
-      }
-    };
-
-    const handlePageHide = () => {
-      flushTimePing(true);
-    };
-
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handlePageHide);
-    return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handlePageHide);
-    };
-  }, []);
 
   useEffect(() => {
     setDailyRecord(loadDailyRecord(dateKey, selectedDifficulty));
@@ -172,7 +111,6 @@ export function App() {
   const launchDaily = (difficulty: DifficultyLevel) => {
     const trimmedName = callsign.trim();
     if (!trimmedName) return;
-    committedNameRef.current = trimmedName;
     setSelectedDifficulty(difficulty);
     const existing = loadDailyRecord(dateKey, difficulty);
     if (existing) {
@@ -183,21 +121,10 @@ export function App() {
     }
 
     const prompts = selectDailyPrompts(PROMPT_BANK, dateKey, difficulty);
-    const runId = `daily-${dateKey}-${difficulty}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const startedAt = new Date().toISOString();
-    reportRunStarted({
-      runId,
-      playerName: trimmedName,
-      mode: 'daily',
-      difficulty,
-      startedAt,
-    });
-
     soundEngine.playLaunch();
     setMode('daily');
     setActiveDifficulty(difficulty);
     setActivePrompts(prompts);
-    setActiveRunMeta({ runId, startedAt });
     setMissionInstanceKey((k) => k + 1);
     setView('playing');
   };
@@ -214,27 +141,15 @@ export function App() {
   const launchUnlimited = (difficulty: DifficultyLevel) => {
     const trimmedName = callsign.trim();
     if (!trimmedName) return;
-    committedNameRef.current = trimmedName;
     setSelectedDifficulty(difficulty);
     const prompts = selectUnlimitedPrompts(PROMPT_BANK, difficulty, recentPromptOrder);
     // For Endless Solo only prompts[0] starts immediately; remaining prompts are picked one-by-one as you advance
     recordPromptIds([prompts[0].id]);
 
-    const runId = `solo-${difficulty}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const startedAt = new Date().toISOString();
-    reportRunStarted({
-      runId,
-      playerName: trimmedName,
-      mode: 'unlimited',
-      difficulty,
-      startedAt,
-    });
-
     soundEngine.playLaunch();
     setMode('unlimited');
     setActiveDifficulty(difficulty);
     setActivePrompts(prompts);
-    setActiveRunMeta({ runId, startedAt });
     setMissionInstanceKey((k) => k + 1);
     setView('playing');
   };
@@ -301,8 +216,6 @@ export function App() {
       {view === 'playing' && activePrompts.length > 0 ? (
         <ActiveRound
           key={missionInstanceKey}
-          runId={activeRunMeta?.runId ?? `run-${missionInstanceKey}`}
-          runStartedAt={activeRunMeta?.startedAt ?? new Date().toISOString()}
           mode={mode}
           difficulty={activeDifficulty}
           callsign={callsign}

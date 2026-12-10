@@ -128,12 +128,12 @@ export function MultiplayerArena({
     if (pendingInviteJoin && trimmedName) {
       setPendingInviteJoin(false);
       autoJoinedRoomRef.current = initialRoomCode;
-      client.joinRoom(initialRoomCode, trimmedName, true);
+      client.joinRoom(initialRoomCode, trimmedName);
       return;
     }
     if (!editingInviteName && trimmedName && autoJoinedRoomRef.current !== initialRoomCode) {
       autoJoinedRoomRef.current = initialRoomCode;
-      client.joinRoom(initialRoomCode, trimmedName, true);
+      client.joinRoom(initialRoomCode, trimmedName);
     }
   }, [
     initialRoomCode,
@@ -355,7 +355,7 @@ export function MultiplayerArena({
                   disabled={!client.connected}
                   onClick={() => {
                     autoJoinedRoomRef.current = initialRoomCode;
-                    client.joinRoom(initialRoomCode, trimmedName, true);
+                    client.joinRoom(initialRoomCode, trimmedName);
                   }}
                 >
                   <span className="material-symbols-outlined" aria-hidden="true">rocket_launch</span>
@@ -427,7 +427,7 @@ export function MultiplayerArena({
                       return;
                     }
                     autoJoinedRoomRef.current = initialRoomCode;
-                    client.joinRoom(initialRoomCode, trimmedName, true);
+                    client.joinRoom(initialRoomCode, trimmedName);
                   }}
                   style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
                 >
@@ -909,10 +909,7 @@ export function MultiplayerArena({
             type="button"
             className="vj-primary-btn"
             style={{ padding: '9px 14px', fontSize: 12 }}
-            onClick={() => {
-              client.notifyInviteCopied();
-              void handleCopyInviteLink(room.code);
-            }}
+            onClick={() => void handleCopyInviteLink(room.code)}
           >
             <span>{copiedLink ? 'LINK COPIED!' : 'COPY INVITE LINK'}</span>
           </button>

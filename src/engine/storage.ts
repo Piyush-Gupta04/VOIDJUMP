@@ -8,19 +8,6 @@ const SOUND_KEY = 'parsec.sound.v1';
 const NICKNAME_KEY = 'parsec.nickname.v1';
 const NICKNAME_COOKIE = 'parsec_player_name';
 const RECENT_PROMPTS_KEY = 'parsec.recentPrompts.v1';
-const PLAYER_ID_KEY = 'parsec.playerId.v1';
-
-export function loadOrCreatePlayerId(): string {
-  try {
-    const existing = localStorage.getItem(PLAYER_ID_KEY);
-    if (existing && existing.trim()) return existing.trim();
-    const created = `u_${Math.random().toString(36).slice(2, 10)}`;
-    localStorage.setItem(PLAYER_ID_KEY, created);
-    return created;
-  } catch {
-    return `u_${Math.random().toString(36).slice(2, 10)}`;
-  }
-}
 
 export function loadRecentPromptOrder(): string[] {
   try {
