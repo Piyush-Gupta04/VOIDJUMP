@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DifficultyLevel, RoomVisibility } from '../types/game';
+import type { DifficultyLevel, RoomChatMessage, RoomVisibility } from '../types/game';
 import {
   DIFFICULTY_META,
   getCosmicZone,
@@ -11,6 +11,161 @@ import { saveNickname } from '../engine/storage';
 import type { useMultiplayerClient } from '../engine/multiplayerClient';
 import { PauseMenuModal } from './Modals';
 import { SpaceFlightOverlay, useAnimatedFlightTelemetry } from './SpaceFlightOverlay';
+
+interface RoomChatBoxProps {
+  messages: RoomChatMessage[];
+  yourPlayerId: string | null;
+  title: string;
+  placeholder: string;
+  onSend: (text: string) => void;
+}
+
+function formatChatTime(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function RoomChatBox({
+  messages,
+  yourPlayerId,
+  title,
+  placeholder,
+  onSend,
+}: RoomChatBoxProps) {
+  const [draft, setDraft] = useState('');
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [messages.length]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = draft.trim();
+    if (!cleaned) return;
+    onSend(cleaned);
+    setDraft('');
+  };
+
+  return (
+    <section
+      className="vj-panel-low"
+      style={{
+        padding: 16,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        borderColor: 'var(--outline-variant)',
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <span className="font-label" style={{ fontSize: 11, color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span className="material-symbols-outlined" style={{ fontSize: 16 }} aria-hidden="true">forum</span>
+          <span>{title}</span>
+        </span>
+        <span className="font-label tabular-nums" style={{ fontSize: 10, color: 'var(--outline)' }}>
+          {messages.length} {messages.length === 1 ? 'MSG' : 'MSGS'}
+        </span>
+      </div>
+
+      <div
+        ref={listRef}
+        style={{
+          height: 170,
+          overflowY: 'auto',
+          padding: '10px 12px',
+          borderRadius: 2,
+          background: 'var(--surface-lowest)',
+          border: '1px solid var(--outline-variant)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+        }}
+      >
+        {messages.length === 0 ? (
+          <div style={{ color: 'var(--outline)', fontSize: 12, margin: 'auto 0', textAlign: 'center' }}>
+            No crew messages yet. Say hello or talk about the questions!
+          </div>
+        ) : (
+          messages.map((msg) => {
+            const isMe = msg.playerId === yourPlayerId;
+            return (
+              <div
+                key={msg.id}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: isMe ? 'flex-end' : 'flex-start',
+                  gap: 2,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10 }}>
+                  <span
+                    className="font-label"
+                    style={{
+                      color: isMe ? 'var(--primary)' : msg.isHost ? 'var(--secondary)' : 'var(--on-surface-variant)',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {msg.playerName}
+                    {msg.isHost ? ' ★' : ''}
+                    {isMe ? ' (YOU)' : ''}
+                  </span>
+                  <span className="tabular-nums" style={{ color: 'var(--outline)' }}>
+                    {formatChatTime(msg.timestamp)}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    maxWidth: '85%',
+                    padding: '6px 10px',
+                    borderRadius: 2,
+                    fontSize: 13,
+                    lineHeight: 1.4,
+                    wordBreak: 'break-word',
+                    background: isMe ? 'rgba(138, 235, 255, 0.14)' : 'var(--surface-container)',
+                    border: `1px solid ${isMe ? 'var(--primary)' : 'var(--outline-variant)'}`,
+                    color: 'var(--on-surface)',
+                  }}
+                >
+                  {msg.text}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <form onSubmit={handleSubmit} style={{ display: 'flex', gap: 8 }}>
+        <input
+          type="text"
+          className="vj-input"
+          value={draft}
+          maxLength={240}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={placeholder}
+          aria-label={title}
+        />
+        <button
+          type="submit"
+          className="vj-secondary-btn"
+          disabled={!draft.trim()}
+          style={{
+            padding: '8px 16px',
+            borderColor: draft.trim() ? 'var(--primary)' : undefined,
+            color: draft.trim() ? 'var(--primary)' : undefined,
+            opacity: draft.trim() ? 1 : 0.6,
+          }}
+        >
+          SEND
+        </button>
+      </form>
+    </section>
+  );
+}
 
 interface InviteRoomPreview {
   code: string;
@@ -996,6 +1151,16 @@ export function MultiplayerArena({
             WAITING FOR HOST TO LAUNCH MISSION...
           </div>
         )}
+
+        <div style={{ marginTop: 22 }}>
+          <RoomChatBox
+            messages={room.chatMessages ?? []}
+            yourPlayerId={client.yourPlayerId}
+            title="CREW COMMS • PRE-GAME CHAT"
+            placeholder="Chat with your crew before launch..."
+            onSend={client.sendChat}
+          />
+        </div>
       </div>
     );
   }
@@ -1689,6 +1854,15 @@ export function MultiplayerArena({
           )}
         </div>
       </div>
+
+      {/* Post-Game Crew Chat to discuss questions & answers */}
+      <RoomChatBox
+        messages={room.chatMessages ?? []}
+        yourPlayerId={client.yourPlayerId}
+        title="CREW COMMS • DISCUSS QUESTIONS & ANSWERS"
+        placeholder="Discuss the questions, answers, or ask for a rematch..."
+        onSend={client.sendChat}
+      />
 
       {/* Detailed Side-by-Side Crew Round Report */}
       {reportRounds.length > 0 && (

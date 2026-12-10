@@ -180,6 +180,13 @@ export function useMultiplayerClient() {
     send({ type: 'request_rematch' });
   }, [send]);
 
+  const sendChat = useCallback(
+    (text: string) => {
+      send({ type: 'send_chat', text });
+    },
+    [send],
+  );
+
   const refreshRooms = useCallback(() => {
     send({ type: 'list_rooms' });
   }, [send]);
@@ -195,6 +202,7 @@ export function useMultiplayerClient() {
     submitAnswer,
     nextRound,
     requestRematch,
+    sendChat,
     refreshRooms,
   };
 }

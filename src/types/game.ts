@@ -152,6 +152,16 @@ export interface PublicRoomListing {
   phase: RoomPhase;
 }
 
+export interface RoomChatMessage {
+  id: string;
+  playerId: string;
+  playerName: string;
+  isHost: boolean;
+  text: string;
+  timestamp: string;
+  phase: 'waiting' | 'finished';
+}
+
 export interface RoomSnapshot {
   code: string;
   name: string;
@@ -178,4 +188,5 @@ export interface RoomSnapshot {
   }[];
   matchReport: RoomMatchRoundReport[];
   rematchRequesters: string[];
+  chatMessages: RoomChatMessage[];
 }

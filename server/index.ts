@@ -13,6 +13,7 @@ import {
 import type {
   DifficultyLevel,
   PublicRoomListing,
+  RoomChatMessage,
   RoomMatchRoundReport,
   RoomPhase,
   RoomPlayerRoundOutcome,
@@ -53,6 +54,7 @@ interface InternalRoom {
   roundHistory: RoomMatchRoundReport[];
   rematchRequesters: string[];
   recentPromptOrder: string[];
+  chatMessages: RoomChatMessage[];
 }
 
 const rooms = new Map<string, InternalRoom>();
@@ -146,6 +148,7 @@ function buildSnapshot(room: InternalRoom): RoomSnapshot {
       room.phase === 'reveal' && prompt ? pickShowcaseAnswers(prompt) : [],
     matchReport: room.phase === 'finished' ? room.roundHistory : [],
     rematchRequesters: room.phase === 'finished' ? room.rematchRequesters : [],
+    chatMessages: room.chatMessages,
   };
 }
 
@@ -476,6 +479,7 @@ wss.on('connection', (socket) => {
           roundHistory: [],
           rematchRequesters: [],
           recentPromptOrder: [],
+          chatMessages: [],
         };
 
         rooms.set(code, room);
@@ -625,6 +629,34 @@ wss.on('connection', (socket) => {
         room.rematchRequesters = already
           ? room.rematchRequesters.filter((id) => id !== membership.playerId)
           : [...room.rematchRequesters, membership.playerId];
+        broadcastRoom(room);
+        break;
+      }
+
+      case 'send_chat': {
+        const membership = socketToRoom.get(socket);
+        if (!membership) return;
+        const room = rooms.get(membership.roomCode);
+        if (!room || (room.phase !== 'waiting' && room.phase !== 'finished')) return;
+
+        const player = room.players.find((p) => p.id === membership.playerId);
+        if (!player) return;
+
+        const rawText = typeof msg.text === 'string' ? msg.text : '';
+        const cleanedText = rawText.replace(/\s+/g, ' ').trim().slice(0, 240);
+        if (!cleanedText) return;
+
+        const chatMsg: RoomChatMessage = {
+          id: `c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          playerId: player.id,
+          playerName: player.name,
+          isHost: player.id === room.hostId,
+          text: cleanedText,
+          timestamp: new Date().toISOString(),
+          phase: room.phase,
+        };
+
+        room.chatMessages = [...room.chatMessages, chatMsg].slice(-100);
         broadcastRoom(room);
         break;
       }
