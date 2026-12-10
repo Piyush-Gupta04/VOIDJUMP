@@ -124,8 +124,22 @@ export interface RoomPlayerRoundOutcome {
   tier: RarityTier;
   points: number;
   lightYears: number;
+  timeUsedSeconds: number;
+  timedOut: boolean;
   fuzzyMatched: boolean;
   fact?: string;
+}
+
+export interface RoomMatchRoundReport {
+  roundNumber: number;
+  promptId: string;
+  category: PromptCategory;
+  question: string;
+  showcaseAnswers: {
+    tier: Exclude<RarityTier, 'misfire'>;
+    canonical: string;
+  }[];
+  outcomes: RoomPlayerRoundOutcome[];
 }
 
 export interface PublicRoomListing {
@@ -162,4 +176,6 @@ export interface RoomSnapshot {
     tier: Exclude<RarityTier, 'misfire'>;
     canonical: string;
   }[];
+  matchReport: RoomMatchRoundReport[];
+  rematchRequesters: string[];
 }

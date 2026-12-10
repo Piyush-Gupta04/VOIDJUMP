@@ -13,6 +13,7 @@ import {
 import type {
   DifficultyLevel,
   PublicRoomListing,
+  RoomMatchRoundReport,
   RoomPhase,
   RoomPlayerRoundOutcome,
   RoomSnapshot,
@@ -32,6 +33,7 @@ interface InternalPlayer {
   totalLightYears: number;
   hasSubmitted: boolean;
   pendingAnswer: string;
+  submittedAtMs: number | null;
 }
 
 interface InternalRoom {
@@ -44,9 +46,12 @@ interface InternalRoom {
   players: InternalPlayer[];
   prompts: TriviaPrompt[];
   roundIndex: number;
+  roundStartedAt: number | null;
   roundEndsAt: number | null;
   roundTimer: ReturnType<typeof setTimeout> | null;
   revealOutcomes: RoomPlayerRoundOutcome[];
+  roundHistory: RoomMatchRoundReport[];
+  rematchRequesters: string[];
   recentPromptOrder: string[];
 }
 
@@ -139,6 +144,8 @@ function buildSnapshot(room: InternalRoom): RoomSnapshot {
     revealOutcomes: room.phase === 'reveal' ? room.revealOutcomes : [],
     showcaseAnswers:
       room.phase === 'reveal' && prompt ? pickShowcaseAnswers(prompt) : [],
+    matchReport: room.phase === 'finished' ? room.roundHistory : [],
+    rematchRequesters: room.phase === 'finished' ? room.rematchRequesters : [],
   };
 }
 
@@ -178,11 +185,22 @@ function revealCurrentRound(room: InternalRoom): void {
   const prompt = room.prompts[room.roundIndex];
   if (!prompt) return;
 
+  const roundStart = room.roundStartedAt ?? Date.now();
+  const showcase = pickShowcaseAnswers(prompt);
+
   const outcomes: RoomPlayerRoundOutcome[] = room.players.map((player) => {
     const raw = player.pendingAnswer;
     const evalResult = raw.trim()
       ? evaluateAnswer(prompt, raw)
       : { matched: null, tier: 'misfire' as const, points: 0, lightYears: 0, fuzzyMatched: false };
+
+    const timedOut = player.submittedAtMs === null;
+    const rawElapsed = timedOut
+      ? ROUND_DURATION_SECONDS
+      : (player.submittedAtMs! - roundStart) / 1000;
+    const timeUsedSeconds = Number(
+      Math.min(ROUND_DURATION_SECONDS, Math.max(0.1, rawElapsed)).toFixed(1),
+    );
 
     player.totalPoints += evalResult.points;
     player.totalLightYears += evalResult.lightYears;
@@ -195,13 +213,23 @@ function revealCurrentRound(room: InternalRoom): void {
       tier: evalResult.tier,
       points: evalResult.points,
       lightYears: evalResult.lightYears,
+      timeUsedSeconds,
+      timedOut,
       fuzzyMatched: evalResult.fuzzyMatched,
       fact: evalResult.matched?.fact,
     };
   });
 
-  outcomes.sort((a, b) => b.points - a.points);
+  outcomes.sort((a, b) => b.points - a.points || a.timeUsedSeconds - b.timeUsedSeconds);
   room.revealOutcomes = outcomes;
+  room.roundHistory.push({
+    roundNumber: room.roundIndex + 1,
+    promptId: prompt.id,
+    category: prompt.category,
+    question: prompt.question,
+    showcaseAnswers: showcase,
+    outcomes,
+  });
   room.roundEndsAt = null;
   room.phase = 'reveal';
   broadcastRoom(room);
@@ -209,14 +237,17 @@ function revealCurrentRound(room: InternalRoom): void {
 
 function startRound(room: InternalRoom, roundIndex: number): void {
   clearRoomTimer(room);
+  const now = Date.now();
   room.roundIndex = roundIndex;
   room.phase = 'playing';
   room.revealOutcomes = [];
-  room.roundEndsAt = Date.now() + ROUND_DURATION_SECONDS * 1000;
+  room.roundStartedAt = now;
+  room.roundEndsAt = now + ROUND_DURATION_SECONDS * 1000;
 
   for (const player of room.players) {
     player.hasSubmitted = false;
     player.pendingAnswer = '';
+    player.submittedAtMs = null;
   }
 
   room.roundTimer = setTimeout(() => {
@@ -234,6 +265,8 @@ function startMissionInRoom(room: InternalRoom, wss: WebSocketServer): void {
   );
 
   room.prompts = prompts;
+  room.roundHistory = [];
+  room.rematchRequesters = [];
   for (const player of room.players) {
     player.totalPoints = 0;
     player.totalLightYears = 0;
@@ -252,6 +285,7 @@ function removePlayerFromCurrentRoom(socket: WebSocket, wss: WebSocketServer): v
   if (!room) return;
 
   room.players = room.players.filter((p) => p.id !== membership.playerId);
+  room.rematchRequesters = room.rematchRequesters.filter((id) => id !== membership.playerId);
   if (room.players.length === 0) {
     clearRoomTimer(room);
     rooms.delete(room.code);
@@ -430,13 +464,17 @@ wss.on('connection', (socket) => {
               totalLightYears: 0,
               hasSubmitted: false,
               pendingAnswer: '',
+              submittedAtMs: null,
             },
           ],
           prompts: [],
           roundIndex: 0,
+          roundStartedAt: null,
           roundEndsAt: null,
           roundTimer: null,
           revealOutcomes: [],
+          roundHistory: [],
+          rematchRequesters: [],
           recentPromptOrder: [],
         };
 
@@ -481,6 +519,7 @@ wss.on('connection', (socket) => {
           totalLightYears: 0,
           hasSubmitted: false,
           pendingAnswer: '',
+          submittedAtMs: null,
         });
         socketToRoom.set(socket, { roomCode: room.code, playerId });
         broadcastRoom(room);
@@ -548,6 +587,7 @@ wss.on('connection', (socket) => {
 
         player.pendingAnswer = isPass ? '' : trimmed;
         player.hasSubmitted = true;
+        player.submittedAtMs = Date.now();
 
         if (room.players.every((p) => p.hasSubmitted)) {
           revealCurrentRound(room);
@@ -566,11 +606,26 @@ wss.on('connection', (socket) => {
         if (room.roundIndex + 1 >= room.prompts.length) {
           room.phase = 'finished';
           room.roundEndsAt = null;
+          room.rematchRequesters = [];
           broadcastRoom(room);
           broadcastPublicRooms(wss);
         } else {
           startRound(room, room.roundIndex + 1);
         }
+        break;
+      }
+
+      case 'request_rematch': {
+        const membership = socketToRoom.get(socket);
+        if (!membership) return;
+        const room = rooms.get(membership.roomCode);
+        if (!room || room.phase !== 'finished') return;
+
+        const already = room.rematchRequesters.includes(membership.playerId);
+        room.rematchRequesters = already
+          ? room.rematchRequesters.filter((id) => id !== membership.playerId)
+          : [...room.rematchRequesters, membership.playerId];
+        broadcastRoom(room);
         break;
       }
 

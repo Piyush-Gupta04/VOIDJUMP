@@ -176,6 +176,10 @@ export function useMultiplayerClient() {
     send({ type: 'next_round' });
   }, [send]);
 
+  const requestRematch = useCallback(() => {
+    send({ type: 'request_rematch' });
+  }, [send]);
+
   const refreshRooms = useCallback(() => {
     send({ type: 'list_rooms' });
   }, [send]);
@@ -190,6 +194,7 @@ export function useMultiplayerClient() {
     startMission,
     submitAnswer,
     nextRound,
+    requestRematch,
     refreshRooms,
   };
 }

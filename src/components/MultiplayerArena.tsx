@@ -65,6 +65,7 @@ export function MultiplayerArena({
   const [shakeCount, setShakeCount] = useState(0);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
+  const [reportPlayerFilter, setReportPlayerFilter] = useState<string>('all');
   const [invitePreview, setInvitePreview] = useState<{
     loading: boolean;
     found: boolean | null;
@@ -1196,8 +1197,20 @@ export function MultiplayerArena({
                       }}
                     >
                       <div>
-                        <div className="font-label" style={{ fontSize: 10, color: 'var(--on-surface-variant)' }}>
-                          {o.playerName} {o.playerId === client.yourPlayerId ? '(YOU)' : ''}
+                        <div className="font-label" style={{ fontSize: 10, color: 'var(--on-surface-variant)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span>{o.playerName} {o.playerId === client.yourPlayerId ? '(YOU)' : ''}</span>
+                          <span
+                            className="tabular-nums"
+                            style={{
+                              padding: '1px 6px',
+                              borderRadius: 2,
+                              background: 'var(--surface-lowest)',
+                              border: '1px solid var(--outline-variant)',
+                              color: 'var(--primary)',
+                            }}
+                          >
+                            {o.timedOut ? `TIMEOUT (${o.timeUsedSeconds.toFixed(1)}S)` : `${o.timeUsedSeconds.toFixed(1)}S`}
+                          </span>
                         </div>
                         <div className="font-display" style={{ fontWeight: 700, fontSize: 20, marginTop: 2 }}>
                           {o.matchedCanonical ? (
@@ -1446,70 +1459,380 @@ export function MultiplayerArena({
     );
   }
 
-  /* 4. FINISHED PODIUM */
-  const podium = [...room.players].sort((a, b) => b.totalLightYears - a.totalLightYears);
+  /* 4. FINISHED PODIUM & FULL MUTUAL CREW REPORT */
+  const podium = [...room.players].sort(
+    (a, b) => b.totalLightYears - a.totalLightYears || b.totalPoints - a.totalPoints,
+  );
   const medals = ['🥇', '🥈', '🥉', '🚀'];
+  const reportRounds = room.matchReport ?? [];
+  const requesterIds = room.rematchRequesters ?? [];
+  const requesterNames = room.players
+    .filter((p) => requesterIds.includes(p.id) && p.id !== room.hostId)
+    .map((p) => p.name);
+  const didIRequestRematch = client.yourPlayerId ? requesterIds.includes(client.yourPlayerId) : false;
+
+  const playerStatsMap = new Map<
+    string,
+    { hits: number; totalTime: number; avgTime: number }
+  >();
+  for (const p of room.players) {
+    let hits = 0;
+    let totalTime = 0;
+    let count = 0;
+    for (const rnd of reportRounds) {
+      const outcome = rnd.outcomes.find((o) => o.playerId === p.id);
+      if (outcome) {
+        count += 1;
+        totalTime += outcome.timeUsedSeconds;
+        if (outcome.tier !== 'misfire') hits += 1;
+      }
+    }
+    playerStatsMap.set(p.id, {
+      hits,
+      totalTime,
+      avgTime: count > 0 ? totalTime / count : 0,
+    });
+  }
+
+  const activeFilterValid =
+    reportPlayerFilter === 'all' || room.players.some((p) => p.id === reportPlayerFilter);
+  const effectivePlayerFilter = activeFilterValid ? reportPlayerFilter : 'all';
 
   return (
-    <div className="vj-panel" style={{ padding: 26 }}>
-      <span className="vj-season-badge">
-        MISSION COMPLETE • {roomDiffMeta.label.toUpperCase()} LEVEL
-      </span>
-      <h1 className="font-display" style={{ margin: '14px 0 6px', fontSize: 36 }}>
-        FINAL CREW PODIUM
-      </h1>
-      <p style={{ margin: '0 0 20px', color: 'var(--on-surface-variant)', fontSize: 14 }}>
-        Room <strong className="font-label">{room.code}</strong> completed all {room.totalRounds} prompts.
-      </p>
+    <div className="vj-panel" style={{ padding: 26, display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div>
+        <span className="vj-season-badge">
+          MISSION COMPLETE • ROOM {room.code} • {roomDiffMeta.label.toUpperCase()} LEVEL
+        </span>
+        <h1 className="font-display" style={{ margin: '12px 0 4px', fontSize: 34 }}>
+          FINAL CREW PODIUM &amp; MATCH REPORT
+        </h1>
+        <p style={{ margin: 0, color: 'var(--on-surface-variant)', fontSize: 13 }}>
+          Review every pilot&apos;s answers, response speed, and distance across all {room.totalRounds} prompts, then rematch or exit.
+        </p>
+      </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 24 }}>
-        {podium.map((p, idx) => (
-          <div
-            key={p.id}
-            className={idx === 0 ? 'vj-panel-high' : 'vj-panel-low'}
-            style={{
-              padding: '14px 18px',
-              borderColor: idx === 0 ? 'var(--secondary)' : undefined,
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 12,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <span style={{ fontSize: 24 }}>{medals[idx] ?? '🚀'}</span>
-              <div>
-                <div className="font-label" style={{ fontWeight: 700, fontSize: 14 }}>
-                  {p.name} {p.id === client.yourPlayerId ? '(YOU)' : ''}
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--on-surface-variant)', marginTop: 3 }}>
-                  {getCosmicZone(p.totalLightYears).name} • {p.totalPoints} pts
+      {/* Live Rematch Request Banner */}
+      {requesterNames.length > 0 && (
+        <div
+          className="vj-panel-high"
+          style={{
+            padding: '12px 16px',
+            borderColor: 'var(--secondary)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className="material-symbols-outlined" style={{ color: 'var(--secondary)', fontSize: 20 }} aria-hidden="true">
+              notifications_active
+            </span>
+            <span className="font-label" style={{ fontSize: 12, color: 'var(--secondary)' }}>
+              {requesterNames.join(', ').toUpperCase()} REQUESTED A REMATCH!
+            </span>
+          </div>
+          <span className="font-label tabular-nums" style={{ fontSize: 11, color: 'var(--primary)' }}>
+            {requesterIds.length}/{room.players.length} READY
+          </span>
+        </div>
+      )}
+
+      {/* Podium Summary Cards */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {podium.map((p, idx) => {
+          const pStats = playerStatsMap.get(p.id) ?? { hits: 0, totalTime: 0, avgTime: 0 };
+          const wantedRematch = requesterIds.includes(p.id);
+          return (
+            <div
+              key={p.id}
+              className={idx === 0 ? 'vj-panel-high' : 'vj-panel-low'}
+              style={{
+                padding: '14px 18px',
+                borderColor: idx === 0 ? 'var(--secondary)' : undefined,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 12,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <span style={{ fontSize: 24 }}>{medals[idx] ?? '🚀'}</span>
+                <div>
+                  <div className="font-label" style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span>
+                      {p.name} {p.isHost ? '★' : ''} {p.id === client.yourPlayerId ? '(YOU)' : ''}
+                    </span>
+                    {wantedRematch && (
+                      <span
+                        style={{
+                          padding: '2px 7px',
+                          borderRadius: 2,
+                          fontSize: 10,
+                          background: 'rgba(52, 211, 153, 0.16)',
+                          border: '1px solid var(--success)',
+                          color: 'var(--success)',
+                        }}
+                      >
+                        REMATCH READY ✓
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--on-surface-variant)', marginTop: 4 }}>
+                    {getCosmicZone(p.totalLightYears).name} •{' '}
+                    <strong style={{ color: 'var(--on-surface)' }}>{p.totalPoints} pts</strong> •{' '}
+                    Hits: <strong style={{ color: 'var(--primary)' }}>{pStats.hits}/{reportRounds.length || room.totalRounds}</strong> •{' '}
+                    Avg: <strong className="tabular-nums" style={{ color: 'var(--secondary)' }}>{pStats.avgTime.toFixed(1)}s</strong>{' '}
+                    (Total {pStats.totalTime.toFixed(1)}s)
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="font-display tabular-nums" style={{ fontSize: 28, fontWeight: 700, color: 'var(--primary)' }}>
-              {p.totalLightYears.toLocaleString()} LY
+              <div className="font-display tabular-nums" style={{ fontSize: 28, fontWeight: 700, color: 'var(--primary)' }}>
+                {p.totalLightYears.toLocaleString()} LY
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Rematch / Request Rematch / Exit Actions */}
+      <div className="vj-panel-low" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {isHost && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span className="font-label" style={{ fontSize: 11, color: 'var(--on-surface-variant)' }}>
+              NEXT MATCH LEVEL:
+            </span>
+            {DIFFICULTIES.map((lvl) => {
+              const m = DIFFICULTY_META[lvl];
+              const active = room.difficulty === lvl;
+              return (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => client.setDifficulty(lvl)}
+                  className="font-label"
+                  style={{
+                    padding: '5px 9px',
+                    borderRadius: 2,
+                    cursor: 'pointer',
+                    fontWeight: 700,
+                    fontSize: 10,
+                    border: active ? `2px solid ${m.color}` : '2px solid var(--outline-variant)',
+                    background: active ? m.badgeBg : 'var(--surface-lowest)',
+                    color: active ? m.color : 'var(--on-surface-variant)',
+                  }}
+                >
+                  {m.label.toUpperCase()}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+          {isHost ? (
+            <button type="button" className="vj-primary-btn" onClick={client.startMission}>
+              <span className="material-symbols-outlined" aria-hidden="true">replay</span>
+              <span>
+                {requesterNames.length > 0
+                  ? `ACCEPT & START REMATCH (${requesterNames.length} REQUESTED)`
+                  : 'REMATCH (NEW QUESTIONS)'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={didIRequestRematch ? 'vj-secondary-btn' : 'vj-primary-btn'}
+              style={
+                didIRequestRematch
+                  ? { borderColor: 'var(--success)', color: 'var(--success)' }
+                  : undefined
+              }
+              onClick={client.requestRematch}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">
+                {didIRequestRematch ? 'check_circle' : 'replay'}
+              </span>
+              <span>
+                {didIRequestRematch ? 'REMATCH REQUESTED ✓ (CANCEL)' : 'REQUEST REMATCH'}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="vj-secondary-btn"
+            onClick={() => {
+              onClearInviteCode?.();
+              client.leaveRoom();
+            }}
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: 16 }} aria-hidden="true">logout</span>
+            <span>EXIT ROOM</span>
+          </button>
+
+          <button type="button" className="vj-secondary-btn" onClick={onExitToLobby}>
+            <span className="material-symbols-outlined" style={{ fontSize: 16 }} aria-hidden="true">home</span>
+            <span>MAIN MENU</span>
+          </button>
+
+          {!isHost && (
+            <span className="font-label" style={{ color: 'var(--on-surface-variant)', fontSize: 11 }}>
+              {didIRequestRematch
+                ? 'HOST NOTIFIED — WAITING FOR REMATCH LAUNCH...'
+                : 'REVIEW REPORT ABOVE, REQUEST REMATCH, OR EXIT'}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Detailed Side-by-Side Crew Round Report */}
+      {reportRounds.length > 0 && (
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+            <span className="font-label" style={{ fontSize: 11, color: 'var(--primary)' }}>
+              FULL CREW QUESTION-BY-QUESTION REPORT ({reportRounds.length} ROUNDS)
+            </span>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <button
+                type="button"
+                onClick={() => setReportPlayerFilter('all')}
+                className="font-label"
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 2,
+                  fontSize: 10,
+                  cursor: 'pointer',
+                  border: effectivePlayerFilter === 'all' ? '1px solid var(--primary)' : '1px solid var(--outline-variant)',
+                  background: effectivePlayerFilter === 'all' ? 'rgba(138, 235, 255, 0.14)' : 'var(--surface-low)',
+                  color: effectivePlayerFilter === 'all' ? 'var(--primary)' : 'var(--on-surface-variant)',
+                }}
+              >
+                ALL PLAYERS ({room.players.length})
+              </button>
+              {room.players.map((p) => {
+                const active = effectivePlayerFilter === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setReportPlayerFilter(p.id)}
+                    className="font-label"
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 2,
+                      fontSize: 10,
+                      cursor: 'pointer',
+                      border: active ? '1px solid var(--secondary)' : '1px solid var(--outline-variant)',
+                      background: active ? 'rgba(255, 185, 95, 0.14)' : 'var(--surface-low)',
+                      color: active ? 'var(--secondary)' : 'var(--on-surface-variant)',
+                    }}
+                  >
+                    {p.name.toUpperCase()} {p.id === client.yourPlayerId ? '(YOU)' : ''}
+                  </button>
+                );
+              })}
             </div>
           </div>
-        ))}
-      </div>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-        {isHost ? (
-          <button type="button" className="vj-primary-btn" onClick={client.startMission}>
-            <span className="material-symbols-outlined" aria-hidden="true">rocket_launch</span>
-            <span>PLAY ANOTHER MISSION</span>
-          </button>
-        ) : (
-          <span className="font-label" style={{ color: 'var(--primary)', fontSize: 12, alignSelf: 'center' }}>
-            WAITING FOR HOST TO LAUNCH NEXT MISSION...
-          </span>
-        )}
-        <button type="button" className="vj-secondary-btn" onClick={client.leaveRoom}>
-          LEAVE ROOM
-        </button>
-      </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {reportRounds.map((rnd) => {
+              const singularityPick = rnd.showcaseAnswers.find((s) => s.tier === 'singularity');
+              const visibleOutcomes =
+                effectivePlayerFilter === 'all'
+                  ? rnd.outcomes
+                  : rnd.outcomes.filter((o) => o.playerId === effectivePlayerFilter);
+
+              return (
+                <div key={`${rnd.promptId}-${rnd.roundNumber}`} className="vj-panel-low" style={{ padding: '14px 16px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <span className="font-label" style={{ fontSize: 10, color: 'var(--outline)' }}>
+                      PROMPT #{rnd.roundNumber} • {rnd.category.toUpperCase()}
+                    </span>
+                    {singularityPick && (
+                      <span style={{ fontSize: 11, color: 'var(--outline)' }}>
+                        Singularity pick: <em style={{ color: 'var(--primary)' }}>{singularityPick.canonical}</em>
+                      </span>
+                    )}
+                  </div>
+
+                  <div style={{ fontWeight: 700, fontSize: 15, marginTop: 4, marginBottom: 10 }}>
+                    {rnd.question}
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {visibleOutcomes.map((o) => {
+                      const m = TIER_META[o.tier];
+                      const isMe = o.playerId === client.yourPlayerId;
+                      return (
+                        <div
+                          key={`${rnd.roundNumber}-${o.playerId}`}
+                          style={{
+                            padding: '9px 12px',
+                            borderRadius: 2,
+                            background: 'var(--surface-lowest)',
+                            border: `1px solid ${isMe ? 'var(--primary)' : 'var(--outline-variant)'}`,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ flex: 1, minWidth: 200 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span className="font-label" style={{ fontSize: 11, fontWeight: 700, color: isMe ? 'var(--primary)' : 'var(--on-surface)' }}>
+                                {o.playerName} {isMe ? '(YOU)' : ''}
+                              </span>
+                              <span
+                                className="font-label tabular-nums"
+                                style={{
+                                  fontSize: 10,
+                                  color: o.timedOut ? 'var(--error)' : 'var(--primary)',
+                                  padding: '1px 6px',
+                                  borderRadius: 2,
+                                  background: 'var(--surface-low)',
+                                  border: '1px solid var(--outline-variant)',
+                                }}
+                              >
+                                {o.timedOut ? `TIMED OUT (${o.timeUsedSeconds.toFixed(1)}S)` : `TIME: ${o.timeUsedSeconds.toFixed(1)}S`}
+                              </span>
+                            </div>
+
+                            <div style={{ fontSize: 13, marginTop: 4, color: m.color, fontWeight: 700 }}>
+                              {o.matchedCanonical
+                                ? o.matchedCanonical
+                                : o.userInput
+                                  ? `“${o.userInput}” (No match)`
+                                  : o.timedOut
+                                    ? 'No answer (Time expired)'
+                                    : 'Passed'}
+                            </div>
+                          </div>
+
+                          <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <div className="font-label tabular-nums" style={{ fontSize: 13, fontWeight: 700, color: m.color }}>
+                              +{o.lightYears.toLocaleString()} LY ({o.points} PTS)
+                            </div>
+                            <div className="font-label" style={{ fontSize: 10, color: m.color, marginTop: 2 }}>
+                              {m.label.toUpperCase()}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
