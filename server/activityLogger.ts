@@ -6,7 +6,13 @@ import type {
   RoomVisibility,
   RoundResult,
 } from '../src/types/game.ts';
-import { getSupabaseClient, getSupabaseStatus } from './supabaseClient.ts';
+import {
+  getLastSupabaseTrace,
+  getSupabaseClient,
+  getSupabaseDiagnostics,
+  getSupabaseStatus,
+  serializeErrorDetails,
+} from './supabaseClient.ts';
 
 const MAX_MEMORY_ROWS = 2000;
 const MAX_SUMMARY_EVENTS = 500;
@@ -192,6 +198,7 @@ export interface ActivityLogStore {
   insertEvents(rows: ActivityLogRow[]): Promise<void>;
   queryLogs(filters: LogQueryFilters): Promise<LogQueryResult>;
   fetchRecentLogs(limit: number): Promise<ActivityLogRow[]>;
+  testConnectivity?(): Promise<{ ok: boolean; count: number | null; status: number | null }>;
 }
 
 export function formatDuration(totalSeconds: number): string {
@@ -316,6 +323,37 @@ export class MemoryActivityStore implements ActivityLogStore {
   }
 }
 
+function logSupabaseFailure(
+  label: string,
+  details: {
+    error: unknown;
+    status?: number | null;
+    statusText?: string | null;
+  },
+): void {
+  const trace = getLastSupabaseTrace();
+  const serializedError = serializeErrorDetails(details.error);
+  const errorObj =
+    details.error && typeof details.error === 'object'
+      ? (details.error as { stack?: string; cause?: unknown })
+      : null;
+
+  console.error(`[ActivityLogger] ${label}`, {
+    error: serializedError,
+    stack: errorObj?.stack ?? trace?.stack ?? new Error(label).stack,
+    cause:
+      (errorObj?.cause !== undefined ? serializeErrorDetails(errorObj.cause) : null) ??
+      trace?.cause ??
+      null,
+    httpStatus: details.status ?? trace?.httpStatus ?? null,
+    statusText: details.statusText ?? trace?.statusText ?? null,
+    responseBody: trace?.responseBody ?? null,
+    requestMethod: trace?.method ?? null,
+    requestUrl: trace?.url ?? null,
+    traceTimestamp: trace?.timestamp ?? null,
+  });
+}
+
 export class SupabaseActivityStore implements ActivityLogStore {
   public readonly kind = 'supabase' as const;
   private readonly client: SupabaseClient;
@@ -323,6 +361,32 @@ export class SupabaseActivityStore implements ActivityLogStore {
 
   constructor(client: SupabaseClient) {
     this.client = client;
+  }
+
+  public async testConnectivity(): Promise<{ ok: boolean; count: number | null; status: number | null }> {
+    try {
+      const { count, error, status, statusText } = await this.client
+        .from('activity_logs')
+        .select('*', { count: 'exact', head: true });
+
+      if (error) {
+        logSupabaseFailure('Startup connectivity test (select count(*) from activity_logs) failed', {
+          error,
+          status,
+          statusText,
+        });
+        return { ok: false, count: null, status: status ?? getLastSupabaseTrace()?.httpStatus ?? null };
+      }
+
+      console.log(
+        '[ActivityLogger] Startup connectivity test passed (select count(*) from activity_logs):',
+        { count, status, statusText },
+      );
+      return { ok: true, count: count ?? 0, status };
+    } catch (err) {
+      logSupabaseFailure('Startup connectivity test threw exception', { error: err });
+      return { ok: false, count: null, status: getLastSupabaseTrace()?.httpStatus ?? null };
+    }
   }
 
   public async insertEvents(rows: ActivityLogRow[]): Promise<void> {
@@ -338,9 +402,17 @@ export class SupabaseActivityStore implements ActivityLogStore {
       event_data: r.event_data,
     }));
 
-    const { error } = await this.client.from('activity_logs').insert(payload);
-    if (error) {
-      console.error('[ActivityLogger] Failed to insert into Supabase activity_logs:', error.message);
+    try {
+      const { error, status, statusText } = await this.client.from('activity_logs').insert(payload);
+      if (error) {
+        logSupabaseFailure('Failed to insert into Supabase activity_logs', {
+          error,
+          status,
+          statusText,
+        });
+      }
+    } catch (err) {
+      logSupabaseFailure('Exception inserting into Supabase activity_logs', { error: err });
     }
   }
 
@@ -382,39 +454,57 @@ export class SupabaseActivityStore implements ActivityLogStore {
       query = query.lte('timestamp', toIso);
     }
 
-    const { data, count, error } = await query
-      .order('timestamp', { ascending: false })
-      .range(offset, offset + limit - 1);
+    try {
+      const { data, count, error, status, statusText } = await query
+        .order('timestamp', { ascending: false })
+        .range(offset, offset + limit - 1);
 
-    if (error) {
-      console.error('[ActivityLogger] Failed to query Supabase activity_logs:', error.message);
+      if (error) {
+        logSupabaseFailure('Failed to query Supabase activity_logs', {
+          error,
+          status,
+          statusText,
+        });
+        return this.cache.queryLogs(filters);
+      }
+
+      return {
+        source: 'supabase',
+        total: count ?? (data?.length ?? 0),
+        limit,
+        offset,
+        logs: (data as ActivityLogRow[] | null) ?? [],
+      };
+    } catch (err) {
+      logSupabaseFailure('Exception querying Supabase activity_logs', { error: err });
       return this.cache.queryLogs(filters);
     }
-
-    return {
-      source: 'supabase',
-      total: count ?? (data?.length ?? 0),
-      limit,
-      offset,
-      logs: (data as ActivityLogRow[] | null) ?? [],
-    };
   }
 
   public async fetchRecentLogs(limit: number): Promise<ActivityLogRow[]> {
     const safeLimit = Math.max(1, Math.min(2000, limit));
-    const { data, error } = await this.client
-      .from('activity_logs')
-      .select('id, timestamp, player_id, player_name, room_id, event_type, event_data')
-      .order('timestamp', { ascending: false })
-      .limit(safeLimit);
+    try {
+      const { data, error, status, statusText } = await this.client
+        .from('activity_logs')
+        .select('id, timestamp, player_id, player_name, room_id, event_type, event_data')
+        .order('timestamp', { ascending: false })
+        .limit(safeLimit);
 
-    if (error) {
-      console.error('[ActivityLogger] Failed to fetch recent Supabase logs:', error.message);
+      if (error) {
+        logSupabaseFailure('Failed to fetch recent Supabase logs', {
+          error,
+          status,
+          statusText,
+        });
+        return this.cache.fetchRecentLogs(safeLimit);
+      }
+
+      const rows = (data as ActivityLogRow[] | null) ?? [];
+      return rows.reverse();
+    } catch (err) {
+      logSupabaseFailure('Exception fetching recent Supabase logs', { error: err });
       return this.cache.fetchRecentLogs(safeLimit);
     }
-
-    const rows = (data as ActivityLogRow[] | null) ?? [];
-    return rows.reverse();
   }
 }
 
@@ -807,6 +897,24 @@ export class ActivityLogger {
 
   public getStorageKind(): 'supabase' | 'memory' {
     return this.store.kind;
+  }
+
+  public async runStartupDiagnostics(): Promise<void> {
+    const diag = getSupabaseDiagnostics();
+    console.log('[ActivityLogger] Startup Supabase diagnostics:', {
+      supabaseUrlPresent: diag.hasSupabaseUrl,
+      supabaseServiceRoleKeyPresent: diag.hasServiceRoleKey,
+      supabaseAnonKeyPresent: diag.hasAnonKey,
+      keyMode: diag.keyMode,
+      hostname: diag.hostname,
+      urlValid: diag.urlValid,
+      urlParseError: diag.urlParseError,
+      nodeVersion: process.version,
+    });
+
+    if (this.store.testConnectivity) {
+      await this.store.testConnectivity();
+    }
   }
 
   public subscribe(listener: (snapshot: ActivitySnapshot) => void): () => void {

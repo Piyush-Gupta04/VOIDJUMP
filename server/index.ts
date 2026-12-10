@@ -992,6 +992,7 @@ wss.on('connection', (socket) => {
 
 httpServer.listen(PORT, () => {
   console.log(`PARSEC multiplayer server listening on http://localhost:${PORT}`);
+  void activityLogger.runStartupDiagnostics();
 });
 
 const handleShutdown = () => {
