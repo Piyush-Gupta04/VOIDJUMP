@@ -133,6 +133,7 @@ export interface ActivityEventRecord {
 }
 
 export interface ActivityLogFile {
+  logSessionId?: string;
   notice: string;
   lastUpdatedAt: string;
   players: Record<string, PlayerSummaryRecord>;
@@ -140,6 +141,8 @@ export interface ActivityLogFile {
   soloAndDailyRuns: SoloDailyRunRecord[];
   events: ActivityEventRecord[];
 }
+
+export type SyncCheckpoint = Record<string, Record<string, number>>;
 
 export function formatDuration(totalSeconds: number): string {
   const safe = Math.max(0, Math.round(totalSeconds));
@@ -178,6 +181,7 @@ function addUniqueName(list: string[], candidate: string): void {
 
 function createEmptyLog(nowIso: string): ActivityLogFile {
   return {
+    logSessionId: `log-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     notice: 'Private local game activity log (stored only in the game folder).',
     lastUpdatedAt: nowIso,
     players: {},
@@ -187,10 +191,198 @@ function createEmptyLog(nowIso: string): ActivityLogFile {
   };
 }
 
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function mergeActivityLogs(
+  localInput: ActivityLogFile,
+  remoteInput: ActivityLogFile,
+  checkpointInput: SyncCheckpoint = {},
+): { merged: ActivityLogFile; checkpoint: SyncCheckpoint } {
+  const local = cloneJson(localInput);
+  const remote = cloneJson(remoteInput);
+  const checkpoint: SyncCheckpoint = cloneJson(checkpointInput);
+
+  const remoteSessionId = remote.logSessionId || 'remote-default';
+  if (!checkpoint[remoteSessionId]) {
+    checkpoint[remoteSessionId] = {};
+  }
+
+  // Merge rooms by roomInstanceId (prefer latest state)
+  const roomMap = new Map<string, RoomActivityRecord>();
+  for (const r of local.rooms) {
+    roomMap.set(r.roomInstanceId, r);
+  }
+  for (const r of remote.rooms) {
+    const existing = roomMap.get(r.roomInstanceId);
+    if (!existing) {
+      roomMap.set(r.roomInstanceId, r);
+    } else {
+      const existingRoundCount = existing.matches.reduce((s, m) => s + m.rounds.length, 0);
+      const remoteRoundCount = r.matches.reduce((s, m) => s + m.rounds.length, 0);
+      if (
+        r.status === 'closed' ||
+        r.participants.length > existing.participants.length ||
+        r.matches.length > existing.matches.length ||
+        remoteRoundCount >= existingRoundCount
+      ) {
+        roomMap.set(r.roomInstanceId, r);
+      }
+    }
+  }
+  const mergedRooms = Array.from(roomMap.values()).sort((a, b) =>
+    a.createdAt.localeCompare(b.createdAt),
+  );
+
+  // Merge solo/daily runs by runId
+  const runMap = new Map<string, SoloDailyRunRecord>();
+  for (const run of local.soloAndDailyRuns) {
+    runMap.set(run.runId, run);
+  }
+  for (const run of remote.soloAndDailyRuns) {
+    const existing = runMap.get(run.runId);
+    if (!existing) {
+      runMap.set(run.runId, run);
+    } else if (
+      (existing.endReason === 'in_progress' && run.endReason !== 'in_progress') ||
+      run.rounds.length >= existing.rounds.length
+    ) {
+      runMap.set(run.runId, run);
+    }
+  }
+  const mergedRuns = Array.from(runMap.values()).sort((a, b) =>
+    a.startedAt.localeCompare(b.startedAt),
+  );
+
+  // Merge events deduplicated
+  const eventMap = new Map<string, ActivityEventRecord>();
+  for (const ev of [...local.events, ...remote.events]) {
+    eventMap.set(`${ev.timestamp}|${ev.type}|${ev.details}`, ev);
+  }
+  const mergedEvents = Array.from(eventMap.values())
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+    .slice(-MAX_EVENTS);
+
+  // Merge players with delta time tracking so repeated polls never double-count
+  const players: Record<string, PlayerSummaryRecord> = { ...local.players };
+  for (const [rawKey, rPlayer] of Object.entries(remote.players)) {
+    const key = normalizePlayerKey(rPlayer.playerName || rawKey);
+    const prevSeenSec = checkpoint[remoteSessionId][key] ?? 0;
+    const remoteSec = Math.max(0, Math.round(rPlayer.totalTimeSpentSeconds || 0));
+    const deltaSec = remoteSec >= prevSeenSec ? remoteSec - prevSeenSec : remoteSec;
+    checkpoint[remoteSessionId][key] = remoteSec;
+
+    const existing = Object.hasOwn(players, key) ? players[key] : undefined;
+    if (!existing) {
+      players[key] = {
+        ...rPlayer,
+        totalTimeSpentSeconds: remoteSec,
+        totalTimeFormatted: formatDuration(remoteSec),
+      };
+    } else {
+      const nextTime = existing.totalTimeSpentSeconds + deltaSec;
+      const mergedPlayedWith = [...existing.playedWith];
+      for (const co of rPlayer.playedWith) {
+        addUniqueName(mergedPlayedWith, co);
+      }
+      players[key] = {
+        playerName: rPlayer.playerName || existing.playerName,
+        firstSeenAt:
+          rPlayer.firstSeenAt < existing.firstSeenAt ? rPlayer.firstSeenAt : existing.firstSeenAt,
+        lastSeenAt:
+          rPlayer.lastSeenAt > existing.lastSeenAt ? rPlayer.lastSeenAt : existing.lastSeenAt,
+        totalTimeSpentSeconds: nextTime,
+        totalTimeFormatted: formatDuration(nextTime),
+        soloRunsPlayed: Math.max(existing.soloRunsPlayed, rPlayer.soloRunsPlayed),
+        dailyRunsPlayed: Math.max(existing.dailyRunsPlayed, rPlayer.dailyRunsPlayed),
+        multiplayerRoomsCreated: Math.max(
+          existing.multiplayerRoomsCreated,
+          rPlayer.multiplayerRoomsCreated,
+        ),
+        multiplayerRoomsJoined: Math.max(
+          existing.multiplayerRoomsJoined,
+          rPlayer.multiplayerRoomsJoined,
+        ),
+        multiplayerMatchesPlayed: Math.max(
+          existing.multiplayerMatchesPlayed,
+          rPlayer.multiplayerMatchesPlayed,
+        ),
+        playedWith: mergedPlayedWith,
+        bestDistanceLy: Math.max(existing.bestDistanceLy, rPlayer.bestDistanceLy),
+        totalDistanceLy: Math.max(existing.totalDistanceLy, rPlayer.totalDistanceLy),
+        totalScore: Math.max(existing.totalScore, rPlayer.totalScore),
+      };
+    }
+  }
+
+  // Recompute exact run/room counts from deduplicated rooms and solo/daily runs so totals stay accurate across Render restarts
+  for (const [key, p] of Object.entries(players)) {
+    const soloRuns = mergedRuns.filter(
+      (r) => normalizePlayerKey(r.playerName) === key && r.mode === 'unlimited' && r.endReason !== 'in_progress',
+    );
+    const dailyRuns = mergedRuns.filter(
+      (r) => normalizePlayerKey(r.playerName) === key && r.mode === 'daily' && r.endReason !== 'in_progress',
+    );
+    const createdRooms = mergedRooms.filter((r) => normalizePlayerKey(r.createdBy) === key);
+    const joinedRooms = mergedRooms.filter((r) =>
+      r.participants.some((part) => normalizePlayerKey(part.playerName) === key && part.role === 'guest'),
+    );
+    let matchesPlayed = 0;
+    let mpDistance = 0;
+    let mpScore = 0;
+    for (const room of mergedRooms) {
+      for (const m of room.matches) {
+        if (!m.endedAt) continue;
+        const entry = m.players.find((mp) => normalizePlayerKey(mp.playerName) === key);
+        if (entry) {
+          matchesPlayed += 1;
+          mpDistance += entry.totalLightYears;
+          mpScore += entry.totalPoints;
+        }
+      }
+      if (room.coPlayers.some((c) => normalizePlayerKey(c) === key)) {
+        for (const co of room.coPlayers) {
+          if (normalizePlayerKey(co) !== key) {
+            addUniqueName(p.playedWith, co);
+          }
+        }
+      }
+    }
+
+    const soloDistance = [...soloRuns, ...dailyRuns].reduce((s, r) => s + r.totalLightYears, 0);
+    const soloScore = [...soloRuns, ...dailyRuns].reduce((s, r) => s + r.totalPoints, 0);
+    const maxRunLy = Math.max(0, ...soloRuns.map((r) => r.totalLightYears), ...dailyRuns.map((r) => r.totalLightYears));
+
+    p.soloRunsPlayed = Math.max(p.soloRunsPlayed, soloRuns.length);
+    p.dailyRunsPlayed = Math.max(p.dailyRunsPlayed, dailyRuns.length);
+    p.multiplayerRoomsCreated = Math.max(p.multiplayerRoomsCreated, createdRooms.length);
+    p.multiplayerRoomsJoined = Math.max(p.multiplayerRoomsJoined, joinedRooms.length);
+    p.multiplayerMatchesPlayed = Math.max(p.multiplayerMatchesPlayed, matchesPlayed);
+    p.totalDistanceLy = Math.max(p.totalDistanceLy, soloDistance + mpDistance);
+    p.totalScore = Math.max(p.totalScore, soloScore + mpScore);
+    p.bestDistanceLy = Math.max(p.bestDistanceLy, maxRunLy);
+  }
+
+  return {
+    merged: {
+      logSessionId: local.logSessionId || createEmptyLog(new Date().toISOString()).logSessionId,
+      notice: local.notice || 'Private local game activity log (stored only in the game folder).',
+      lastUpdatedAt: new Date().toISOString(),
+      players,
+      rooms: mergedRooms,
+      soloAndDailyRuns: mergedRuns,
+      events: mergedEvents,
+    },
+    checkpoint,
+  };
+}
+
 export class ActivityLogger {
   private readonly filePath: string;
   private data: ActivityLogFile;
   private lastHttpPingMs = new Map<string, number>();
+  private listeners = new Set<(snapshot: ActivityLogFile) => void>();
 
   constructor(filePath: string = ACTIVITY_LOG_PATH) {
     this.filePath = filePath;
@@ -208,6 +400,10 @@ export class ActivityLogger {
       if (!raw.trim()) return createEmptyLog(nowIso);
       const parsed = JSON.parse(raw) as Partial<ActivityLogFile>;
       return {
+        logSessionId:
+          typeof parsed.logSessionId === 'string' && parsed.logSessionId
+            ? parsed.logSessionId
+            : `log-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         notice: parsed.notice || 'Private local game activity log (stored only in the game folder).',
         lastUpdatedAt: parsed.lastUpdatedAt || nowIso,
         players: parsed.players && typeof parsed.players === 'object' ? parsed.players : {},
@@ -220,6 +416,17 @@ export class ActivityLogger {
     }
   }
 
+  public getSnapshot(): ActivityLogFile {
+    return cloneJson(this.data);
+  }
+
+  public subscribe(listener: (snapshot: ActivityLogFile) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
   private persist(): void {
     this.data.lastUpdatedAt = new Date().toISOString();
     const dir = dirname(this.filePath);
@@ -229,6 +436,17 @@ export class ActivityLogger {
     const tmpPath = `${this.filePath}.tmp`;
     writeFileSync(tmpPath, `${JSON.stringify(this.data, null, 2)}\n`, 'utf8');
     renameSync(tmpPath, this.filePath);
+
+    if (this.listeners.size > 0) {
+      const snapshot = this.getSnapshot();
+      for (const listener of this.listeners) {
+        try {
+          listener(snapshot);
+        } catch {
+          // Ignore listener errors
+        }
+      }
+    }
   }
 
   private ensurePlayer(rawName: string, timestampIso: string): PlayerSummaryRecord | null {

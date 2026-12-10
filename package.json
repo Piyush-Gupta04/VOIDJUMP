@@ -9,6 +9,8 @@
     "dev:server": "tsx watch server/index.ts",
     "build": "tsc -b && vite build",
     "start": "tsx server/index.ts",
+    "sync:live": "tsx scripts/sync-activity.ts",
+    "sync:once": "tsx scripts/sync-activity.ts --once",
     "preview": "vite preview",
     "test": "vitest run"
   },

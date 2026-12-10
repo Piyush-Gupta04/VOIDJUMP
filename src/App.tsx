@@ -39,7 +39,7 @@ function getRoomCodeFromUrl(): string | null {
 
 export function App() {
   const [dateKey] = useState(() => getLocalDateKey());
-  const [initialRoomCode] = useState<string | null>(() => getRoomCodeFromUrl());
+  const [inviteRoomCode, setInviteRoomCode] = useState<string | null>(() => getRoomCodeFromUrl());
   const [view, setView] = useState<ScreenView>(() => (getRoomCodeFromUrl() ? 'multiplayer' : 'lobby'));
   const [callsign, setCallsign] = useState<string>(() => {
     const saved = loadNickname().trim();
@@ -80,12 +80,15 @@ export function App() {
       return;
     }
     const timer = window.setTimeout(() => {
+      if (!committedNameRef.current) {
+        activeTimeAnchorRef.current = Date.now();
+      }
       committedNameRef.current = trimmed;
       if (lastReportedNameRef.current !== trimmed) {
         lastReportedNameRef.current = trimmed;
         reportPlayerSeen(trimmed);
       }
-    }, 1500);
+    }, 800);
     return () => window.clearTimeout(timer);
   }, [callsign]);
 
@@ -231,10 +234,18 @@ export function App() {
     setView('summary');
   };
 
+  const clearInviteRoom = () => {
+    setInviteRoomCode(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('room=')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  };
+
   const handleBrandClick = () => {
     if (mpClient.room) {
       mpClient.leaveRoom();
     }
+    clearInviteRoom();
     setView('lobby');
   };
 
@@ -274,7 +285,8 @@ export function App() {
       ) : isFullHudPlaying && view === 'multiplayer' ? (
         <MultiplayerArena
           client={mpClient}
-          initialRoomCode={initialRoomCode}
+          initialRoomCode={inviteRoomCode}
+          onClearInviteCode={clearInviteRoom}
           callsign={callsign}
           onChangeCallsign={setCallsign}
           defaultDifficulty={selectedDifficulty}
@@ -390,7 +402,8 @@ export function App() {
           {view === 'multiplayer' && (
             <MultiplayerArena
               client={mpClient}
-              initialRoomCode={initialRoomCode}
+              initialRoomCode={inviteRoomCode}
+              onClearInviteCode={clearInviteRoom}
               callsign={callsign}
               onChangeCallsign={setCallsign}
               defaultDifficulty={selectedDifficulty}

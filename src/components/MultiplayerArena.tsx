@@ -12,9 +12,21 @@ import type { useMultiplayerClient } from '../engine/multiplayerClient';
 import { PauseMenuModal } from './Modals';
 import { SpaceFlightOverlay, useAnimatedFlightTelemetry } from './SpaceFlightOverlay';
 
+interface InviteRoomPreview {
+  code: string;
+  name: string;
+  hostName: string;
+  visibility: RoomVisibility;
+  difficulty: DifficultyLevel;
+  playerCount: number;
+  maxPlayers: number;
+  phase: string;
+}
+
 interface MultiplayerArenaProps {
   client: ReturnType<typeof useMultiplayerClient>;
   initialRoomCode: string | null;
+  onClearInviteCode?: () => void;
   callsign: string;
   onChangeCallsign: (val: string) => void;
   defaultDifficulty: DifficultyLevel;
@@ -29,6 +41,7 @@ const DIFFICULTIES: DifficultyLevel[] = ['easy', 'medium', 'hard', 'abyss'];
 export function MultiplayerArena({
   client,
   initialRoomCode,
+  onClearInviteCode,
   callsign,
   onChangeCallsign,
   defaultDifficulty,
@@ -52,10 +65,18 @@ export function MultiplayerArena({
   const [shakeCount, setShakeCount] = useState(0);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
+  const [invitePreview, setInvitePreview] = useState<{
+    loading: boolean;
+    found: boolean | null;
+    room: InviteRoomPreview | null;
+  }>({ loading: false, found: null, room: null });
+  const [pendingInviteJoin, setPendingInviteJoin] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const trimmedName = callsign.trim();
   const hasName = trimmedName.length > 0;
+  const hadInitialNameRef = useRef<boolean>(hasName);
+  const autoJoinedInviteRef = useRef<boolean>(false);
   const lastRoundKeyRef = useRef<string>('');
   const lastWholeSecondRef = useRef<number>(ROUND_DURATION_SECONDS);
   const lastRejectedIdRef = useRef<number>(0);
@@ -73,6 +94,54 @@ export function MultiplayerArena({
   useEffect(() => {
     saveNickname(callsign);
   }, [callsign]);
+
+  // Fetch room metadata when arriving via an invite link (?room=CODE)
+  useEffect(() => {
+    if (!initialRoomCode || room) return;
+    let cancelled = false;
+    setInvitePreview((prev) => ({ ...prev, loading: true }));
+    fetch(`/api/room-info?code=${encodeURIComponent(initialRoomCode)}`)
+      .then((res) => res.json())
+      .then((data: { found?: boolean; room?: InviteRoomPreview }) => {
+        if (cancelled) return;
+        setInvitePreview({
+          loading: false,
+          found: Boolean(data.found && data.room),
+          room: data.found && data.room ? data.room : null,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setInvitePreview({ loading: false, found: null, room: null });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialRoomCode, room]);
+
+  // Auto-join invited room immediately if player already had a saved name on arrival,
+  // or flush a queued join once WebSocket finishes connecting
+  useEffect(() => {
+    if (!initialRoomCode || room || !client.connected) return;
+    if (pendingInviteJoin && trimmedName) {
+      setPendingInviteJoin(false);
+      client.joinRoom(initialRoomCode, trimmedName);
+      return;
+    }
+    if (hadInitialNameRef.current && !autoJoinedInviteRef.current && trimmedName) {
+      autoJoinedInviteRef.current = true;
+      client.joinRoom(initialRoomCode, trimmedName);
+    }
+  }, [initialRoomCode, room, client.connected, pendingInviteJoin, trimmedName, client]);
+
+  // Auto-focus name input when opening an invite link without a saved name
+  useEffect(() => {
+    if (initialRoomCode && !room && !hasName) {
+      const t = window.setTimeout(() => nameInputRef.current?.focus(), 40);
+      return () => window.clearTimeout(t);
+    }
+  }, [initialRoomCode, room, hasName]);
 
   useEffect(() => {
     if (!room) return;
@@ -152,8 +221,217 @@ export function MultiplayerArena({
     }
   };
 
-  /* 1. ROOM HUB */
+  /* 1. INVITE LINK JOIN GATE (?room=CODE) OR ROOM HUB */
   if (!room) {
+    if (initialRoomCode) {
+      const preview = invitePreview.room;
+      const previewDiff = preview ? DIFFICULTY_META[preview.difficulty] : null;
+      const roomClosedOrMissing = invitePreview.found === false;
+
+      return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 560, margin: '0 auto', width: '100%' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <button
+              type="button"
+              className="vj-secondary-btn"
+              onClick={() => {
+                setPendingInviteJoin(false);
+                onClearInviteCode?.();
+              }}
+            >
+              ← ALL ROOMS
+            </button>
+            <span
+              className="vj-status-badge"
+              style={{
+                borderColor: client.connected ? 'var(--success)' : 'var(--secondary)',
+                color: client.connected ? 'var(--success)' : 'var(--secondary)',
+              }}
+            >
+              <span
+                className="vj-status-dot"
+                style={{ background: client.connected ? 'var(--success)' : 'var(--secondary)' }}
+              />
+              <span>{client.connected ? 'WARP RELAY ONLINE' : 'CONNECTING TO RELAY...'}</span>
+            </span>
+          </div>
+
+          {client.error && (
+            <div
+              className="vj-panel"
+              style={{
+                padding: '12px 16px',
+                borderColor: 'var(--error)',
+                background: 'rgba(147, 0, 10, 0.35)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+              }}
+            >
+              <span style={{ color: 'var(--error)', fontSize: 13 }}>{client.error}</span>
+              <button
+                type="button"
+                onClick={client.clearError}
+                className="font-label"
+                style={{ background: 'none', border: 'none', color: 'var(--error)', cursor: 'pointer', fontSize: 11 }}
+              >
+                DISMISS
+              </button>
+            </div>
+          )}
+
+          <div className="vj-panel" style={{ padding: 26, display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <span className="vj-season-badge">
+                {preview?.visibility === 'private' ? 'PRIVATE ROOM INVITE' : 'ROOM INVITE'} • {initialRoomCode}
+              </span>
+              {preview && previewDiff && (
+                <span
+                  className="font-label"
+                  style={{
+                    padding: '4px 8px',
+                    borderRadius: 2,
+                    fontSize: 10,
+                    background: previewDiff.badgeBg,
+                    border: `1px solid ${previewDiff.color}`,
+                    color: previewDiff.color,
+                  }}
+                >
+                  {previewDiff.label.toUpperCase()} • {preview.playerCount}/{preview.maxPlayers} PILOTS
+                </span>
+              )}
+            </div>
+
+            {roomClosedOrMissing ? (
+              <>
+                <h1 className="font-display" style={{ margin: 0, fontSize: 28, color: 'var(--error)' }}>
+                  ROOM {initialRoomCode} NOT FOUND
+                </h1>
+                <p style={{ margin: 0, color: 'var(--on-surface-variant)', fontSize: 14, lineHeight: 1.5 }}>
+                  This room may have closed, or the host left before you joined. Ask your friend for a fresh invite link or create your own room.
+                </p>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="vj-primary-btn"
+                    onClick={() => onClearInviteCode?.()}
+                  >
+                    CREATE OR BROWSE ROOMS
+                  </button>
+                  <button type="button" className="vj-secondary-btn" onClick={onExitToLobby}>
+                    MAIN MENU
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <h1 className="font-display" style={{ margin: 0, fontSize: 30, color: 'var(--primary)' }}>
+                    {preview ? `JOIN "${preview.name.toUpperCase()}"` : `JOIN ROOM ${initialRoomCode}`}
+                  </h1>
+                  <p style={{ margin: '6px 0 0', color: 'var(--on-surface-variant)', fontSize: 13 }}>
+                    {preview
+                      ? `Hosted by ${preview.hostName}. Enter your name below to board their ship.`
+                      : 'Enter your name below to join this room directly.'}
+                  </p>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!trimmedName) {
+                      setNameError('Please enter your name before joining this room.');
+                      nameInputRef.current?.focus();
+                      return;
+                    }
+                    if (!client.connected) {
+                      setPendingInviteJoin(true);
+                      return;
+                    }
+                    client.joinRoom(initialRoomCode, trimmedName);
+                  }}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <label htmlFor="invite-player-name" className="font-label" style={{ fontSize: 11, color: 'var(--primary)' }}>
+                        YOUR NAME
+                      </label>
+                      <span
+                        className="font-label"
+                        style={{
+                          fontSize: 10,
+                          color: nameError ? 'var(--error)' : hasName ? 'var(--success)' : 'var(--secondary)',
+                        }}
+                      >
+                        {nameError ? 'REQUIRED' : hasName ? 'READY' : '* REQUIRED'}
+                      </span>
+                    </div>
+                    <input
+                      ref={nameInputRef}
+                      id="invite-player-name"
+                      type="text"
+                      required
+                      className="vj-input font-label"
+                      style={{
+                        borderColor: nameError ? 'var(--error)' : !hasName ? 'var(--secondary)' : undefined,
+                      }}
+                      maxLength={16}
+                      value={callsign}
+                      onChange={(e) => {
+                        onChangeCallsign(e.target.value);
+                        if (nameError && e.target.value.trim()) {
+                          setNameError(null);
+                        }
+                      }}
+                      placeholder="Enter your name..."
+                    />
+                    {nameError && (
+                      <div role="alert" style={{ fontSize: 12, color: 'var(--error)', marginTop: 6 }}>
+                        {nameError}
+                      </div>
+                    )}
+                  </div>
+
+                  <button type="submit" className="vj-primary-btn" style={{ justifyContent: 'center' }}>
+                    <span className="material-symbols-outlined" aria-hidden="true">login</span>
+                    <span>
+                      {pendingInviteJoin && !client.connected
+                        ? `CONNECTING TO ${initialRoomCode}...`
+                        : preview
+                          ? `JOIN ${preview.hostName.toUpperCase()}'S ROOM (${initialRoomCode})`
+                          : `JOIN ROOM ${initialRoomCode}`}
+                    </span>
+                  </button>
+                </form>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingInviteJoin(false);
+                    onClearInviteCode?.();
+                  }}
+                  className="font-label"
+                  style={{
+                    alignSelf: 'center',
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--outline)',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                  }}
+                >
+                  Create or browse other rooms instead
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
@@ -509,7 +787,14 @@ export function MultiplayerArena({
             </span>
           </div>
 
-          <button type="button" className="vj-secondary-btn" onClick={client.leaveRoom}>
+          <button
+            type="button"
+            className="vj-secondary-btn"
+            onClick={() => {
+              onClearInviteCode?.();
+              client.leaveRoom();
+            }}
+          >
             LEAVE ROOM
           </button>
         </div>

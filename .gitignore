@@ -2,6 +2,7 @@
 player-activity-log.json
 player-activity-log.json.tmp
 *-activity-log.json
+.sync-checkpoint.json
 
 # Dependencies
 node_modules/

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ActivityLogger, type ActivityLogFile } from '../../../server/activityLogger';
+import { ActivityLogger, mergeActivityLogs, type ActivityLogFile } from '../../../server/activityLogger';
 
 describe('ActivityLogger', () => {
   it('records player names, play time, solo runs, rooms created, and co-players', () => {
@@ -157,6 +157,40 @@ describe('ActivityLogger', () => {
       expect(saved.rooms[0].status).toBe('closed');
       expect(saved.rooms[0].matches).toHaveLength(1);
       expect(saved.rooms[0].matches[0].rounds[0].outcomes).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('merges live remote snapshots idempotently and notifies subscribers', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'voidjump-sync-'));
+    const localPath = join(dir, 'local-log.json');
+    const remotePath = join(dir, 'remote-log.json');
+
+    try {
+      const localLogger = new ActivityLogger(localPath);
+      localLogger.recordTimePing({ playerName: 'Host', deltaSeconds: 60, view: 'lobby' });
+
+      const remoteLogger = new ActivityLogger(remotePath);
+      const snapshots: ActivityLogFile[] = [];
+      const unsubscribe = remoteLogger.subscribe((snap) => snapshots.push(snap));
+
+      remoteLogger.recordTimePing({ playerName: 'Host', deltaSeconds: 30, view: 'playing' });
+      remoteLogger.recordTimePing({ playerName: 'Friend', deltaSeconds: 20, view: 'playing' });
+      unsubscribe();
+
+      expect(snapshots.length).toBeGreaterThanOrEqual(2);
+
+      // Sync first snapshot
+      const sync1 = mergeActivityLogs(localLogger.getSnapshot(), remoteLogger.getSnapshot(), {});
+      expect(sync1.merged.players['host'].totalTimeSpentSeconds).toBe(90);
+      expect(sync1.merged.players['friend'].totalTimeSpentSeconds).toBe(20);
+
+      // Simulate another 15s from Friend on the same remote session: should NOT double-count 30/20
+      remoteLogger.recordTimePing({ playerName: 'Friend', deltaSeconds: 15, view: 'playing' });
+      const sync2 = mergeActivityLogs(sync1.merged, remoteLogger.getSnapshot(), sync1.checkpoint);
+      expect(sync2.merged.players['host'].totalTimeSpentSeconds).toBe(90);
+      expect(sync2.merged.players['friend'].totalTimeSpentSeconds).toBe(35);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -1,4 +1,5 @@
-import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage } from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -457,6 +458,85 @@ const httpServer = createServer((req, res) => {
     return;
   }
 
+  if (urlPath === '/api/room-info' && req.method === 'GET') {
+    const queryStr = (req.url || '').split('?')[1] || '';
+    const params = new URLSearchParams(queryStr);
+    const code = (params.get('code') || '').trim().toUpperCase();
+    const room = code ? rooms.get(code) : undefined;
+    if (!room) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ found: false }));
+      return;
+    }
+    const host = room.players.find((p) => p.id === room.hostId);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        found: true,
+        room: {
+          code: room.code,
+          name: room.name,
+          hostName: host?.name ?? 'Host',
+          visibility: room.visibility,
+          difficulty: room.difficulty,
+          playerCount: room.players.length,
+          maxPlayers: MAX_ROOM_PLAYERS,
+          phase: room.phase,
+        },
+      }),
+    );
+    return;
+  }
+
+  if (urlPath === '/api/admin/activity' && req.method === 'GET') {
+    const auth = checkAdminAuth(req);
+    if (!auth.ok) {
+      res.writeHead(auth.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: auth.error }));
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify(activityLogger.getSnapshot()));
+    return;
+  }
+
+  if (urlPath === '/api/admin/activity/stream' && req.method === 'GET') {
+    const auth = checkAdminAuth(req);
+    if (!auth.ok) {
+      res.writeHead(auth.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: auth.error }));
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+    res.write(`event: snapshot\ndata: ${JSON.stringify(activityLogger.getSnapshot())}\n\n`);
+
+    const unsubscribe = activityLogger.subscribe((snapshot) => {
+      res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+    });
+    const pingTimer = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(pingTimer);
+      unsubscribe();
+    });
+    return;
+  }
+
+  if (urlPath.startsWith('/api/')) {
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not found' }));
+    return;
+  }
+
   if (existsSync(distDir)) {
     const requested = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
     let filePath = resolve(distDir, requested);
@@ -481,6 +561,44 @@ const httpServer = createServer((req, res) => {
 });
 
 const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+
+function checkAdminAuth(
+  req: IncomingMessage,
+): { ok: true } | { ok: false; status: number; error: string } {
+  const configured = (process.env.ADMIN_KEY || '').trim();
+  if (!configured) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Owner live sync is disabled until ADMIN_KEY is set on the server.',
+    };
+  }
+  const headerKey = typeof req.headers['x-admin-key'] === 'string' ? req.headers['x-admin-key'].trim() : '';
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  const bearerKey = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const provided = headerKey || bearerKey;
+  if (!provided) {
+    return { ok: false, status: 401, error: 'Missing admin key.' };
+  }
+  const expectedBuf = Buffer.from(configured, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length || !timingSafeEqual(expectedBuf, providedBuf)) {
+    return { ok: false, status: 403, error: 'Invalid admin key.' };
+  }
+  return { ok: true };
+}
+
+// Keep Render WebSocket connections alive while idle in lobbies
+const wsHeartbeatTimer = setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.ping();
+    }
+  }
+}, 25000);
+wss.on('close', () => {
+  clearInterval(wsHeartbeatTimer);
+});
 
 wss.on('connection', (socket) => {
   sendJson(socket, { type: 'public_rooms', rooms: buildPublicListings() });
